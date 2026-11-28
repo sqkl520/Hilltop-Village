@@ -13,7 +13,7 @@
 > 全量审计（`docs/01-reviews/full-audit-2026-11-25/00-AUDIT-REPORT.md`，127 条）的**批 0**：
 > 纯机械、无玩法风险，唯一目的是缩小后续波的 diff 并把「主动误导的注释」改成事实。
 > 本条目不改变任何玩家体验，除注明处外均为注释 / 死代码 / 死键清理。
-> 测试套件 1036 项不变（Failures 0 / Errors 0 / Skipped 1）。
+> 测试套件 1036 → 1037 项（+1：`StatsManagerTest.topWithNonPositiveLimitIsEmpty`；Failures 0 / Errors 0 / Skipped 1）。
 
 - **【L17】`GameManager.stopGame()` 与 `haltGame()` 补上 `waveSpawning = false`**：两者末尾都会 `clearAllMobs()` 中断刷怪批次，`spawnWave` 的完成回调因此不会执行，标志残留为 true 会让「本波是否仍在补刷」永久为真、`checkWaveCompletion` 的清波判定短路。`endGame()` 的注释原文声称「所有终止路径都经过本方法」，对另外两个入口而言是假的；现三处各自复位，注释同步改成事实（"三个终止入口各自复位一次"）
 - **【L22】`GameManager.getCoreLocation()` 改为空安全**：旧实现是 `coreLocation.clone()`，核心为 null 时 NPE 在方法**内部**就抛出，于是三个调用点（`AirdropSpawnGoal`、`PlayerLifecycleListener`、`WaveManager`）的 `if (core != null)` 守卫全是死代码。这条并非纯理论：`SetupWizard.createDeploymentContext` 会用 `definition.getCore()`（可能为 null）直接 new 一个 `GameManager` 做部署期读取。现按「null = 未部署」如实返回，并写清契约；`ArenaInstance.getCoreLocation()` 与 `AirdropSpawnGoal` 里两段「守卫其实没防护力」的注释也一并改成事实
@@ -40,7 +40,7 @@
 - **【L50】`/hilltop build` 补上「仅大厅世界可用」**：`HilltopCommandHandler` 在非大厅世界（且当前未处于建造模式）会拒绝并回 `build.not-in-lobby`，而生成的 `commands.md` 与 `README.md` / `README-EN.md` 三处都没写（手写的 `docs/guides/commands-reference.md` 反而写对了）。三处已对齐。**用户可见文案变更**
 - **【L45】`SetupWizard` 删掉两处永真的标题守卫**：`getOpenInventory().getTitle() != null` 永远为 true（`InventoryView#getTitle` 标了 `@NotNull` 且已废弃），该守卫等于没写，读起来却像「只关向导自己的 GUI」。现删掉并直说 `closeInventory()` 是**无条件**的，同时写明为何在此可接受（部署/保存退出收尾路径，玩家刚走完向导）
 - **【L47】`/hilltop setup` 的 Tab 补全补上 `confirm-waiting`**：向导第 2 步的按钮与 `SetupWizard:1335` 的分支都存在，只有补全列表漏了它 —— 表现为「按钮/文档里有，Tab 里敲不出来」。注释里写明这份列表必须覆盖 `SetupWizard` 的每一个 case
-- **【N16】`StatsManager.top()` 对非正 limit 返回空列表**：旧行为经 `subList(0, negative)` 抛 `IllegalArgumentException`，让一个纯展示路径有可能把命令打成异常。现 `limit <= 0` 直接返回 `List.of()`
+- **【N16】`StatsManager.top()` 对非正 limit 返回空列表**：旧行为经 `subList(0, negative)` 抛 `IllegalArgumentException`，让一个纯展示路径有可能把命令打成异常。现 `limit <= 0` 直接返回 `List.of()`。**新增测试**：`StatsManagerTest.topWithNonPositiveLimitIsEmpty`（0 与 -1 两个边界，旧实现下两条都会抛），本项 +1 项
 - **【L20】`WaveManager.relocateStuckMobsToPlayers` 的 null 守卫与判据对齐**：`if (mob == null || !mob.isValid()) { activeMobs.remove(mob); }` 在 `ConcurrentHashMap.newKeySet()` 上 `remove(null)` 会抛 NPE —— 分支本身不可达（key set 拒 null、九个 add 点都传活实体），但写法与判据矛盾。现 null 直接 `continue`，只有非 null 的失效实体才出列
 - **【L21】`WaveManager.nearestPlayer` 补 javadoc，不改行为**：审计明确指出「返回 null 会是回归」，故保留「循环未命中时返回播种值 `players.get(0)`」这个刻意的救援语义，只把前置条件（列表非空）与「为什么这是期望值」写进 javadoc —— 否则下一个读到这里的人会把它当 bug「修」掉
 

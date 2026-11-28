@@ -136,6 +136,30 @@ class StatsManagerTest extends MockBukkitTestBase {
         assertTrue(stats.top(StatsManager.StatType.KILLS, 10).isEmpty());
     }
 
+    /**
+     * N16：非正 limit 必须返回空列表，而不是经 {@code subList(0, negative)} 抛
+     * {@code IllegalArgumentException}。
+     *
+     * <p>锚住的是「纯展示路径不该有能力把命令打成异常」这条契约。旧实现下
+     * {@code top(type, 0)} 与 {@code top(type, -1)} 都会抛，而调用方一旦把配置里的
+     * 「显示条数」透传进来（0 = 不显示），玩家侧看到的就是一个命令报错。</p>
+     */
+    @Test
+    @DisplayName("top(): limit 为 0 或负数返回空列表，不抛异常")
+    void topWithNonPositiveLimitIsEmpty() {
+        BareHost host = loadBareHost();
+        StatsManager stats = new StatsManager(host);
+
+        PlayerData aliceData = new PlayerData(ALICE);
+        aliceData.addKill();
+        stats.recordOffline(ALICE, "Alice", aliceData, Boolean.TRUE, 1);
+
+        assertTrue(stats.top(StatsManager.StatType.KILLS, 0).isEmpty(),
+                "limit=0 应返回空列表（旧实现经 subList 抛 IllegalArgumentException）");
+        assertTrue(stats.top(StatsManager.StatType.KILLS, -1).isEmpty(),
+                "负 limit 同上：展示路径不该把命令打成异常");
+    }
+
     // ---------------------------------------------------------------- 累加语义
 
     @Test
