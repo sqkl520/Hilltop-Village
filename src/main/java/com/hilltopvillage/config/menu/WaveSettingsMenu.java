@@ -193,7 +193,8 @@ public class WaveSettingsMenu extends AbstractConfigMenu {
         private final int waveNum;
         private final WaveSettingsMenu parentMenu;
         private final Plugin plugin;
-        private String editingMonsterKey;
+        // （此处曾有 editingMonsterKey 字段：只在 SHIFT_RIGHT 分支赋值一次，之后从无读者——
+        // 真正传给 MonsterPropMenu 的是同作用域的局部 fkey。删掉以免下一个人以为它是状态源。）
 
         public WaveDetailMenu(Player admin, ConfigManager configManager, int waveNum, WaveSettingsMenu parentMenu, LanguageManager lang) {
             super(admin, lang.getFor(admin, "config.menu.waves.detail-title", waveNum), 54, HilltopVillagePlugin.getPlugin(HilltopVillagePlugin.class), lang);
@@ -258,7 +259,6 @@ public class WaveSettingsMenu extends AbstractConfigMenu {
                                         this::reopen, lang);
                             } else if (clickType == ClickType.SHIFT_RIGHT) {
                                 admin.closeInventory();
-                                editingMonsterKey = fkey;
                                 Bukkit.getScheduler().runTaskLater(plugin, () -> {
                                     MonsterPropMenu propMenu = new MonsterPropMenu(admin, configManager, fkey, this, lang);
                                     Bukkit.getPluginManager().registerEvents(propMenu, plugin);

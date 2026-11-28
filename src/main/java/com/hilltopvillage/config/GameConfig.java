@@ -80,7 +80,12 @@ public class GameConfig {
     private double hammerEffectRadius = 5.0;
     private int hammerAftershockTicks = 60;
     private int hammerSmashTimeoutTicks = 600;
-    private int hammerVisualDisplayTicks = 20;
+    // 注意：此处的 `hammerVisualDisplayTicks` 已删除 —— 它从未有过运行期消费者
+    // （getter 只在 ConfigManager 的 load/save 之间自转），却带着出厂键
+    // `hammer.visual-display-ticks` 出现在 game-settings.yml 里，看起来像一个能调铁砧特效
+    // 时长的开关。猛击特效的实际时长由 HammerEffectRenderer 内部的固定节奏决定。
+    // 与 nodeBlockTypes 同款处理：删字段 + 保存侧墓碑（见
+    // ConfigManager#tombstoneDeprecatedHammerKeys），不给下一位维护者留「假配置」。
     private double hammerDamageLowThreshold = 5.0;
     private double hammerDamageMediumThreshold = 10.0;
     private double hammerDamageLowMultiplier = 1.5;
@@ -300,7 +305,12 @@ public class GameConfig {
 
         // 飞行抛投者专用
         private int airdropMobCount;          // 每次空投怪物数量
-        private int airdropIntervalTicks;     // 空投间隔 tick 数
+        // 注意：`airdropIntervalTicks` 已删除 —— 它声明/默认/存取/copy/equals/hashCode 六处
+        // 全都存在，却没有任何读取方（不在 saveToFile、不在 loadFromFile、不在任一模板、
+        // 也不在 MONSTER_KNOWN_KEYS），于是它参与 hasUnsavedChanges() 却永远不可能变，
+        // 同时暗示「空投节奏可配」。真正的节奏是 WaveManager.AIRDROP_SPAWN_PERIOD_TICKS = 10L。
+        // 与 nodeBlockTypes 同款处理：删字段，不要为了「看起来完整」把它补进 load/save ——
+        // 那只会造出一个看起来活、实际仍无消费者的键。
         private String airdropMobType;        // 空投怪物类型
 
         // 按怪种掉落（E2，2026-10-17 作者拍板）：该怪种被击杀时的货币掉落区间覆盖。
@@ -345,7 +355,6 @@ public class GameConfig {
             this.chestplate = null;
             this.leggings = null;
             this.boots = null;
-            this.airdropIntervalTicks = 10;
         }
 
         // --- Getter/Setter ---
@@ -392,8 +401,6 @@ public class GameConfig {
         public void setAirdropMobCount(int v) { this.airdropMobCount = v; }
         public String getAirdropMobType() { return airdropMobType; }
         public void setAirdropMobType(String v) { this.airdropMobType = v; }
-        public int getAirdropIntervalTicks() { return airdropIntervalTicks; }
-        public void setAirdropIntervalTicks(int v) { this.airdropIntervalTicks = v; }
         /** 该怪种掉落货币数量下限（{@code <0} = 未配置，回退全局 shop.currency-drop-min） */
         public int getDropMin() { return dropMin; }
         public void setDropMin(int v) { this.dropMin = v; }
@@ -421,7 +428,6 @@ public class GameConfig {
             c.leggings = this.leggings;
             c.boots = this.boots;
             c.airdropMobType = this.airdropMobType;
-            c.airdropIntervalTicks = this.airdropIntervalTicks;
             c.entityExplosion = this.entityExplosion;
             c.dropMin = this.dropMin;
             c.dropMax = this.dropMax;
@@ -451,7 +457,6 @@ public class GameConfig {
                     && leggings == other.leggings
                     && boots == other.boots
                     && entityExplosion == other.entityExplosion
-                    && airdropIntervalTicks == other.airdropIntervalTicks
                     && dropMin == other.dropMin
                     && dropMax == other.dropMax
                     && Objects.equals(displayName, other.displayName)
@@ -465,7 +470,7 @@ public class GameConfig {
                     explodeDamageMultiplier, cooldownTicks, stunDurationTicks, airdropMobCount,
                     entityType, baseDamage, itemsAdderId, customModelData, mainHandItem, offHandItem,
                     helmet, chestplate, leggings, boots, entityExplosion, airdropMobType,
-                    airdropIntervalTicks, dropMin, dropMax);
+                    dropMin, dropMax);
         }
     }
 
@@ -608,7 +613,7 @@ public class GameConfig {
         snap.hammerCustomModelData = this.hammerCustomModelData; snap.hammerUseItemsAdder = this.hammerUseItemsAdder;
         snap.hammerBaseDamage = this.hammerBaseDamage;
         snap.hammerEffectRadius = this.hammerEffectRadius; snap.hammerAftershockTicks = this.hammerAftershockTicks;
-        snap.hammerSmashTimeoutTicks = this.hammerSmashTimeoutTicks; snap.hammerVisualDisplayTicks = this.hammerVisualDisplayTicks;
+        snap.hammerSmashTimeoutTicks = this.hammerSmashTimeoutTicks;
         snap.hammerDamageLowThreshold = this.hammerDamageLowThreshold; snap.hammerDamageMediumThreshold = this.hammerDamageMediumThreshold;
         snap.hammerDamageLowMultiplier = this.hammerDamageLowMultiplier; snap.hammerDamageMediumMultiplier = this.hammerDamageMediumMultiplier;
         snap.hammerDamageHighMultiplier = this.hammerDamageHighMultiplier;
@@ -714,8 +719,6 @@ public class GameConfig {
     public void setHammerAftershockTicks(int v) { this.hammerAftershockTicks = v; }
     public int getHammerSmashTimeoutTicks() { return hammerSmashTimeoutTicks; }
     public void setHammerSmashTimeoutTicks(int v) { this.hammerSmashTimeoutTicks = v; }
-    public int getHammerVisualDisplayTicks() { return hammerVisualDisplayTicks; }
-    public void setHammerVisualDisplayTicks(int v) { this.hammerVisualDisplayTicks = v; }
     public double getHammerDamageLowThreshold() { return hammerDamageLowThreshold; }
     public void setHammerDamageLowThreshold(double v) { this.hammerDamageLowThreshold = v; }
     public double getHammerDamageMediumThreshold() { return hammerDamageMediumThreshold; }
@@ -865,7 +868,6 @@ public class GameConfig {
                 && Double.compare(hammerEffectRadius, other.hammerEffectRadius) == 0
                 && hammerAftershockTicks == other.hammerAftershockTicks
                 && hammerSmashTimeoutTicks == other.hammerSmashTimeoutTicks
-                && hammerVisualDisplayTicks == other.hammerVisualDisplayTicks
                 && Double.compare(hammerDamageLowThreshold, other.hammerDamageLowThreshold) == 0
                 && Double.compare(hammerDamageMediumThreshold, other.hammerDamageMediumThreshold) == 0
                 && Double.compare(hammerDamageLowMultiplier, other.hammerDamageLowMultiplier) == 0
@@ -927,7 +929,7 @@ public class GameConfig {
                 villagerHealth, rejoinTimeoutSeconds, emptyArenaEndSeconds, mapRestoreEnabled, scoreboardEnabled,
                 hammerMaterial, hammerItemsAdderId, hammerCustomModelData, hammerUseItemsAdder,
                 hammerBaseDamage, hammerEffectRadius, hammerAftershockTicks, hammerSmashTimeoutTicks,
-                hammerVisualDisplayTicks, hammerDamageLowThreshold, hammerDamageMediumThreshold,
+                hammerDamageLowThreshold, hammerDamageMediumThreshold,
                 hammerDamageLowMultiplier, hammerDamageMediumMultiplier, hammerDamageHighMultiplier,
                 hammerLowDamage, hammerMediumDamage, hammerHighDamage,
                 hammerLowRadius, hammerMediumRadius, hammerHighRadius,

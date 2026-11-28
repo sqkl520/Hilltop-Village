@@ -872,7 +872,7 @@ public class ConfigManager {
         settingsYaml.set("hammer.effect-radius", activeConfig.getHammerEffectRadius());
         settingsYaml.set("hammer.aftershock-ticks", activeConfig.getHammerAftershockTicks());
         settingsYaml.set("hammer.smash-timeout-ticks", activeConfig.getHammerSmashTimeoutTicks());
-        settingsYaml.set("hammer.visual-display-ticks", activeConfig.getHammerVisualDisplayTicks());
+        // hammer.visual-display-ticks 已删除（见 tombstoneDeprecatedHammerKeys）；此处不再写回
         settingsYaml.set("hammer.cooldown-seconds", activeConfig.getHammerCooldownSeconds());
         settingsYaml.set("hammer.max-uses", activeConfig.getHammerMaxUses());
         // tier.low.charge 已删除（fall < medium 即 low，阈值无用）；磁盘残留键在此清掉，避免复活
@@ -890,7 +890,7 @@ public class ConfigManager {
         // 由 tier 三档直接决定），但旧实现仍在每次保存时把它们写回磁盘——等于每一轮
         // /hilltop config 保存都在主动维护一批死键，与同方法上方 tier.low.charge 的双向墓碑
         // 做法正好相反。这里改为同款墓碑：保存时置 null，加载时忽略（见 loadFromFile）。
-        tombstoneDeprecatedHammerDamageKeys();
+        tombstoneDeprecatedHammerKeys();
         // slice-07-data-consistency-007：hammer.item-name / fireball.item-name 是**运行期可选逃生舱**——
         // 出厂 templates 刻意不声明它们（正常情况走 messages.yml 的 item.hammer-name / item.fireball-name），
         // 但两个键都有活跃读者（HammerListener#hammerName / FireballListener#fireballName）与载入侧读取
@@ -1491,10 +1491,12 @@ public class ConfigManager {
         if (settingsYaml.contains("hammer.effect-radius")) activeConfig.setHammerEffectRadius(settingsYaml.getDouble("hammer.effect-radius"));
         if (settingsYaml.contains("hammer.aftershock-ticks")) activeConfig.setHammerAftershockTicks(settingsYaml.getInt("hammer.aftershock-ticks"));
         if (settingsYaml.contains("hammer.smash-timeout-ticks")) activeConfig.setHammerSmashTimeoutTicks(settingsYaml.getInt("hammer.smash-timeout-ticks"));
-        if (settingsYaml.contains("hammer.visual-display-ticks")) activeConfig.setHammerVisualDisplayTicks(settingsYaml.getInt("hammer.visual-display-ticks"));
+        // hammer.visual-display-ticks 同样已删除：字段与 getter 一并移除（无运行期消费者），
+        // 加载侧不再读入，否则就是「读进来再写回去」的复活回路。
+        // 磁盘残留键由 tombstoneDeprecatedHammerKeys() 在下一次保存时清掉。
         // fix-round1 pattern-8：hammer.damage-*-threshold / damage-*-multiplier 已废弃（v1.1 起由
         // tier 三档直接定伤害/范围，无任何消费者）。加载侧不再读入——保留 if (contains) 反而是
-        // 「读进来再写回去」的复活回路。磁盘残留键由 tombstoneDeprecatedHammerDamageKeys()
+        // 「读进来再写回去」的复活回路。磁盘残留键由 tombstoneDeprecatedHammerKeys()
         // 在下一次保存时清掉（与 tier.low.charge 的双向墓碑一致）。
         if (settingsYaml.contains("hammer.item-name")) activeConfig.setHammerItemName(settingsYaml.getString("hammer.item-name"));
         if (settingsYaml.contains("hammer.cooldown-seconds")) activeConfig.setHammerCooldownSeconds(settingsYaml.getDouble("hammer.cooldown-seconds"));
@@ -1965,7 +1967,7 @@ public class ConfigManager {
     }
 
     /**
-     * 清掉 game-settings.yml 里已废弃的 hammer 伤害键（保存侧墓碑）。
+     * 清掉 game-settings.yml 里已废弃的 hammer 键（保存侧墓碑）。
      *
      * <p>与上方 {@code hammer.tier.low.charge} 同款做法：删除一个键时不能只从出厂模板里删，
      * 因为 {@link #saveToFile()} 是全量回写，磁盘残留键会被原样保留（乃至被内存值重新写回），
@@ -1974,13 +1976,18 @@ public class ConfigManager {
      *
      * <p>若服主手写过这些键，会在下一次保存时消失——这是刻意的，它们的值从来不被任何玩法读取，
      * 留着只会让人误以为改得动。tier 段（low/medium/high 的 charge/damage/radius）才是现行入口。</p>
+     *
+     * <p>{@code hammer.visual-display-ticks} 属于同一类：它曾经有字段、有存有取，却没有一个
+     * 运行期消费者，出厂模板里却把它写成「铁砧特效显示时长」这种看起来能调的开关。
+     * 字段已整体删除，这里补一条墓碑把磁盘残留清掉。</p>
      */
-    private void tombstoneDeprecatedHammerDamageKeys() {
+    private void tombstoneDeprecatedHammerKeys() {
         settingsYaml.set("hammer.damage-low-threshold", null);
         settingsYaml.set("hammer.damage-medium-threshold", null);
         settingsYaml.set("hammer.damage-low-multiplier", null);
         settingsYaml.set("hammer.damage-medium-multiplier", null);
         settingsYaml.set("hammer.damage-high-multiplier", null);
+        settingsYaml.set("hammer.visual-display-ticks", null);
     }
 
     /** game-settings.yml 顶层未知键汇总警告（P2-36）。 */

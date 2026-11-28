@@ -68,8 +68,6 @@ hammer:
   aftershock-ticks: 60
   # 猛击激活超时时间（tick，超时未落地则取消）
   smash-timeout-ticks: 600
-  # 铁砧特效显示时长（tick）
-  visual-display-ticks: 20
   # 每次猛击后的冷却时长（秒，0 表示无冷却）
   cooldown-seconds: 8.0
   # 重锤总可用次数（耗尽碎裂需商店回购，0 表示无限）
