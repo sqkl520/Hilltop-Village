@@ -3,6 +3,7 @@ package com.hilltopvillage.mechanics;
 import com.hilltopvillage.HilltopVillagePlugin;
 import com.hilltopvillage.arena.ArenaInstance;
 import com.hilltopvillage.config.DisplayConfig;
+import com.hilltopvillage.config.DisplayConfigLoader;
 import com.hilltopvillage.core.GameManager;
 import com.hilltopvillage.core.GameState;
 import com.hilltopvillage.core.PlayerData;
@@ -57,14 +58,19 @@ public class ArenaScoreboard {
     static final String OBJECTIVE_NAME = "hv_sidebar";
 
     /**
-     * 侧边栏最大行数。
+     * 侧边栏最大行数＝{@link DisplayConfigLoader#MAX_BOARD_LINES}（单一常量，不复制第二份）。
      *
      * <p>Minecraft 侧边栏能稳定显示的极限是 15 行；早先版本取 10 行是「当时内置布局的峰值」，
-     * 而不是任何协议限制。配置化之后管理员可以自行加行，所以上限放到 15，
-     * 超限时由 {@link #writeLines} 打一条英文 WARNING 后裁尾——
-     * 静默裁尾会让「加了一行却不显示」无从排查（D8）。</p>
+     * 而不是任何协议限制。上限的<b>执行点</b>在加载器：{@code parseLines} 会按这个常量裁掉
+     * 多余的声明行并记 warning，因此 {@link #resolveLayout()} 拿到的布局必然 ≤ 本值，
+     * 可见性过滤只会更少。渲染器这边只需按同一常量分配 {@link #ENTRIES} 与
+     * {@link BoardState} 的定长数组。</p>
+     *
+     * <p><b>为什么不再保留一套自己的截断 + WARN：</b>旧实现用独立的字面量 15 再截一次，
+     * 而按加载器契约那一步永远走不到——真正会踩的是「有人把加载器的上限提到 20，
+     * 渲染器这边还按 15 静默截断」。改成引用同一个常量后，这种失配在结构上不可能发生。</p>
      */
-    private static final int MAX_LINES = 15;
+    private static final int MAX_LINES = DisplayConfigLoader.MAX_BOARD_LINES;
 
     /**
      * 行 entry 名缓存。
@@ -165,8 +171,6 @@ public class ArenaScoreboard {
     private int refreshPeriodTicks = DisplayConfig.DEFAULT_SCOREBOARD_REFRESH_TICKS;
     /** 上一帧解析出的布局（内容比较），判定 {@code display.yml} 是否被重载。 */
     private List<DisplayConfig.Line> cachedLayout;
-    /** 超限裁尾的 WARN 是否已报过（每份布局只报一次，见 {@link #refresh}）。 */
-    private boolean lineOverflowWarned;
 
     public ArenaScoreboard(HilltopVillagePlugin plugin, ArenaInstance arena) {
         this.plugin = plugin;
@@ -265,9 +269,6 @@ public class ArenaScoreboard {
                 ticks[i] = frameTicks.get(i);
             }
             animFrameTicks = ticks;
-            // 布局换了就重新允许报一次超限：管理员可能是"改布局改到超了"，
-            // 沿用上一份布局的已报标志会把这个新问题静默掉。
-            lineOverflowWarned = false;
             for (BoardState state : boards.values()) {
                 state.signature = null;
             }
@@ -668,20 +669,11 @@ public class ArenaScoreboard {
             if (text != null) lines.add(text);
         }
 
-        if (lines.size() > MAX_LINES) {
-            // D8：不静默裁尾。超限说明管理员加的行超过了客户端上限，
-            // 裁掉的永远是尾部——没有日志的话「我加的行不显示」无从排查。
-            // 每条布局只报一次：本方法是每帧路径，逐帧打日志会把控制台刷满，
-            // 反而让真正的告警被淹没（布局不变时超限是确定性的，一次足够定位）。
-            if (!lineOverflowWarned) {
-                lineOverflowWarned = true;
-                plugin.getLogger().warning("Scoreboard layout for arena '" + arena.getArenaId() + "' renders "
-                        + lines.size() + " lines; Minecraft can display at most " + MAX_LINES
-                        + ". Truncating the tail.");
-            }
-            lines = new ArrayList<>(lines.subList(0, MAX_LINES));
-        }
-
+        // 不在这里裁尾：行数上限的唯一执行点是 DisplayConfigLoader#parseLines
+        // （按 MAX_BOARD_LINES 裁行并记 warning），可见性过滤只会让结果更短。
+        // 旧实现在此处还有一份「超限就截断 + 报一次 WARN」，但按上面的契约它永远走不到，
+        // 而真正会踩的是「加载器上限调大、这里仍按 15 静默截断」——现在两边共用同一个常量，
+        // writeLines 的循环边界也按同一个常量收敛（见下），失配在结构上不可能。
         writeLines(state, lines);
     }
 

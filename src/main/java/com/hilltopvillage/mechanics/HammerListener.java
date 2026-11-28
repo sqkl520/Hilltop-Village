@@ -48,7 +48,8 @@ public class HammerListener implements Listener {
     private final NamespacedKey itemKindKey;
     private final Map<UUID, BossBar> chargeBars;
     private final Map<UUID, Integer> lastChargeTier;
-    private final Map<UUID, Integer> lastBossBarTick;
+    /** 玩家上次刷新蓄力 BossBar 时所在世界的 {@code getGameTime()}（用于同 tick 去重，见 onPlayerMove） */
+    private final Map<UUID, Long> lastBossBarTick;
     private final Set<UUID> recentlyLanded;
     /**
      * 猛击冷却：玩家 UUID → 下次可用时间戳（毫秒，System.currentTimeMillis）。
@@ -260,12 +261,16 @@ public class HammerListener implements Listener {
         Location to = event.getTo();
         boolean isOnGroundNow = isPlayerOnGround(player, to);
 
+        // 统一 tick 源：BossBar 去重与蓄力超时共用同一计数（世界游戏刻）。
+        // 混用 Bukkit.getCurrentTick()（服务器 tick）与 world.getGameTime() 没有实际收益，
+        // 却让「这两个数字能不能直接比较」成为每次读这段代码都要重新确认的问题。
+        long currentTick = gameManager.getGameWorld().getGameTime();
+
         BossBar bar = chargeBars.get(player.getUniqueId());
         if (bar != null) {
-            int currentTick = Bukkit.getCurrentTick();
-            Integer lastTick = lastBossBarTick.get(player.getUniqueId());
-            if (lastTick != null && lastTick == currentTick) {
-            } else {
+            Long lastTick = lastBossBarTick.get(player.getUniqueId());
+            // 同一 tick 内多次 PlayerMoveEvent 只刷一次 BossBar：进度/颜色/标题都是发包操作。
+            if (lastTick == null || lastTick != currentTick) {
                 lastBossBarTick.put(player.getUniqueId(), currentTick);
 
                 GameConfig cfg = plugin.getConfigManager().getActiveConfig();
@@ -294,7 +299,6 @@ public class HammerListener implements Listener {
             }
         }
 
-        long currentTick = gameManager.getGameWorld().getGameTime();
         long tickLimit = plugin.getConfigManager().getActiveConfig().getHammerSmashTimeoutTicks();
 
         // 续期（自动续计）：本帧相对上一帧在下降 → 视为「仍在主动下落」，重置计时起点。
@@ -554,7 +558,12 @@ public class HammerListener implements Listener {
 
     private void applyAftershock(Location center, double radius) {
         int duration = plugin.getConfigManager().getActiveConfig().getHammerAftershockTicks();
-        int slownessLevel = 2;
+        // 迟缓等级刻意保持为常量，不随其它 hammer 数值一起进配置：
+        // 余震的调参入口是「时长」(hammer.aftershock-ticks，已在 GUI 里可改)，而等级决定的是
+        // 「减速有多狠」——它直接改写怪物的寻路速度，与节点/波次平衡强耦合。
+        // 0 级（Slowness I）几乎无感、2 级以上会让怪原地罚站，中间没有安全的自动区间，
+        // 所以把等级固定成 2（Slowness III），要改就改这一行、连带重新评估波次平衡。
+        final int slownessLevel = 2;
 
         World world = center.getWorld();
         // P2-18：invulnerable 实体（商店 NPC / 预览村民）不吃余震减速
