@@ -618,8 +618,20 @@ public class AdminDeployManager {
 
     /* ========== 生成点操作 ========== */
 
+    /**
+     * 已部署的玩家出生点（防御性拷贝：列表与其中的 Location 都是副本）。
+     *
+     * <p>与 {@link #getVillagers()} 同一口径。旧实现返回
+     * {@code Collections.unmodifiableList(savedSpawnPoints)} —— 列表本身不可增删，但元素是
+     * 管理器内部持有的同一个 {@link Location} 对象，调用方对其中任何一个调
+     * {@code setX()/add()} 都会静默改掉部署数据（没有 setter 也拦不住）。当前全部调用者
+     * 都只读（GUI 传送、命令打坐标、{@code GameManager} 构造时自行复制），所以是潜在而非现存
+     * 缺陷；但接口不该靠调用方的自觉来维持不变式。</p>
+     */
     public List<Location> getSpawnPoints() {
-        return Collections.unmodifiableList(savedSpawnPoints);
+        List<Location> copies = new ArrayList<>(savedSpawnPoints.size());
+        for (Location loc : savedSpawnPoints) copies.add(loc.clone());
+        return Collections.unmodifiableList(copies);
     }
 
     public Location getCoreLocation() {
@@ -703,9 +715,15 @@ public class AdminDeployManager {
 
     /* ========== 怪物刷怪点操作（STORY-1.2：与玩家出生点分离的第二套坐标） ========== */
 
-    /** 已部署的怪物刷怪点（只读视图；旧存档返回空列表，刷怪双用回退到玩家出生点） */
+    /**
+     * 已部署的怪物刷怪点（防御性拷贝，与 {@link #getSpawnPoints()} 同口径）。
+     *
+     * <p>旧存档返回空列表，刷怪双用回退到玩家出生点。</p>
+     */
     public List<Location> getMobSpawnPoints() {
-        return Collections.unmodifiableList(savedMobSpawnPoints);
+        List<Location> copies = new ArrayList<>(savedMobSpawnPoints.size());
+        for (Location loc : savedMobSpawnPoints) copies.add(loc.clone());
+        return Collections.unmodifiableList(copies);
     }
 
     public void addMobSpawnPoint(Location location) {

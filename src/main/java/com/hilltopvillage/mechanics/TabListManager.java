@@ -210,8 +210,13 @@ public class TabListManager {
                     + "NOTE: this assumes the proxy-side TAB is configured to manage this server."
                     + " If you see empty header/footer in game, set header-footer-mode: always.");
         } else {
-            plugin.getLogger().info("Header/footer management resumed (mode=auto,"
-                    + " TAB-Bridge not enabled)");
+            // 这个 else 同时覆盖两种情况，旧日志把两种都写成「mode=auto, TAB-Bridge not enabled」：
+            //   ① auto 且 Bridge 不在（真·自动模式没让渡）；
+            //   ② header-footer-mode: always 且 Bridge 在场（配置强制接管，与探测结果无关）。
+            // 打真实 mode 与 bridgeOn，否则运维照日志去查「为什么 auto 没生效」会扑空。
+            plugin.getLogger().info("Header/footer management resumed (mode="
+                    + (mode == null ? "auto (unset)" : mode.name().toLowerCase(java.util.Locale.ROOT))
+                    + ", TAB-Bridge " + (bridgeOn ? "enabled" : "not enabled") + ")");
         }
     }
 

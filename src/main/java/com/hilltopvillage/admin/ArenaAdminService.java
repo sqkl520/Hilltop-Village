@@ -610,7 +610,15 @@ public final class ArenaAdminService {
         return gameManager == null ? null : gameManager.getAdminDeployManager();
     }
 
-    /** 只读快照：拷贝一份并包成不可修改列表，避免调用方改到管理器内部状态。 */
+    /**
+     * 只读快照：拷贝一份并包成不可修改列表。
+     *
+     * <p><b>注意本方法的保证范围：</b>它只让「列表结构」不可改，<b>不</b>复制其中的
+     * {@link Location} —— 元素是否安全取决于来源。{@link AdminDeployManager#getSpawnPoints()}
+     * 与 {@link AdminDeployManager#getMobSpawnPoints()} 现在自带元素级 clone，
+     * 所以这两条路径是完整的快照。别看到本方法就以为「元素也安全了」：若将来给
+     * {@code ArenaDefinition} 之类返回活对象的来源套上本方法，仍会漏。</p>
+     */
     private static List<Location> immutableCopy(List<Location> locations) {
         return Collections.unmodifiableList(new ArrayList<>(locations));
     }

@@ -10,14 +10,17 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 
 /**
- * 管理类 GUI 的公共基类：在 {@link AbstractConfigMenu} 之上补两个安全缺口。
+ * 管理类 GUI 的公共基类：在 {@link AbstractConfigMenu} 之上补一个安全缺口。
  *
  * <p>缺口①：父类只处理 {@link InventoryClickEvent}，没有 {@link InventoryDragEvent} 处理器，
- * 因此玩家可以把 GUI 内的物品拖到自己的背包里。</p>
+ * 因此玩家可以把 GUI 内的物品拖到自己的背包里。本类补上 {@link #guardDrag}。</p>
  *
- * <p>缺口②：父类 {@code onClick} 在点击玩家自己背包时直接 return（不取消事件），
- * 于是 shift-click 能把玩家背包里的物品塞进 GUI。本类对「本菜单是 top inventory」
- * 的所有点击一律取消。</p>
+ * <p><b>（此处曾记录「缺口②：父类在点击玩家自己背包时直接 return，不取消事件，
+ * 于是 shift-click 能把物品塞进 GUI」。该描述是错的，已删除对应的 {@code guardClick}。）
+ * </b>父类 {@code onClick} 在过滤 {@code getClickedInventory()} 之前就先
+ * {@code event.setCancelled(true)}（见 {@code AbstractConfigMenu#onClick} 第一段），
+ * 且它只对「top inventory 是本菜单」的点击放行；本类再叠一个等价谓词的处理器不会多取消
+ * 任何一次事件，是纯重复。唯一载荷性的防护是 drag —— 那是另一个事件，父类从未处理。</p>
  *
  * <p><b>⚠ 关于 {@code setBackButton()}：</b>管理类 GUI 请<b>不要</b>调用父类的
  * {@link AbstractConfigMenu#setBackButton} —— 它固定占用 {@code size - 9}（54 格菜单即 slot 45），
@@ -57,22 +60,5 @@ public abstract class AbstractAdminMenu extends AbstractConfigMenu {
                 return;
             }
         }
-    }
-
-    /**
-     * 缺口②：本菜单作为 top inventory 时，一律取消点击（含 shift-click 把背包物品塞进 GUI）。
-     *
-     * <p>刻意使用与父类不同的方法名 + 更低优先级叠加，<b>不 override</b> 父类的
-     * {@code onClick}：Bukkit 的 {@code registerEvents} 按 {@code getMethods()} 枚举
-     * {@code @EventHandler}，覆写会让父类实现被替换而非叠加，导致父类的点击分发失效。
-     * 本处理器只取消事件不消费它，父类的 NORMAL 优先级处理器仍会收到事件并正常分发。</p>
-     */
-    @EventHandler(priority = EventPriority.LOW)
-    public void guardClick(InventoryClickEvent event) {
-        if (!(event.getWhoClicked() instanceof Player)) return;
-        if (!event.getWhoClicked().equals(admin)) return;
-        if (event.getView().getTopInventory().getHolder() != this) return;
-
-        event.setCancelled(true);
     }
 }

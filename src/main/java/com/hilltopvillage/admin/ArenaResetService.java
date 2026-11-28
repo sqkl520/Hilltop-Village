@@ -254,8 +254,19 @@ public final class ArenaResetService {
     /**
      * 插件关闭时清理 in-flight 记录（不中断正在进行的回滚，回滚由
      * {@link MapRestoreManager#restoreAllNow()} 兜底）。
+     *
+     * <p><b>必须先记日志再清：</b>清掉之后，那条重置流程的回调会走
+     * {@link #finish} 的 {@code releaseInFlight == false} 静默返回，而 step 8 早已把
+     * arenas.yml 的部署数据删掉。于是磁盘上留下「空部署」，而日志里既没有重置成功的结尾、
+     * 也没有失败原因——运维无法区分「这个竞技场本来就是空部署」与「一次重置被关闭打断」。
+     * 逐个 key 打一条 WARNING 是唯一能把这两种情况分开的证据。</p>
      */
     public void shutdown() {
+        if (!inFlight.isEmpty()) {
+            plugin.getLogger().warning(LOG + "shutting down with " + inFlight.size()
+                    + " arena reset(s) still in flight: " + String.join(", ", inFlight.keySet())
+                    + " — their deployment data may already be cleared, and no completion will be delivered");
+        }
         inFlight.clear();
     }
 

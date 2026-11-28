@@ -108,7 +108,7 @@ public abstract class AbstractConfigMenu implements InventoryHolder, Listener {
     }
 
     protected void setBackButton(ClickAction onBack) {
-        int slot = size - 9; // 最后一行左端（45格=slot45，54格=slot45）
+        int slot = size - 9; // 最后一行左端：54 格菜单是 slot 45，45 格菜单是 slot 36（都等于 size - 9）
         setClickableItem(slot, Material.RED_STAINED_GLASS_PANE,
                 lang.getFor(admin, "config.menu.common.back"),
                 onBack,
