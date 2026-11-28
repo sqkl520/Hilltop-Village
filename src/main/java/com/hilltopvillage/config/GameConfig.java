@@ -55,7 +55,7 @@ public class GameConfig {
      *
      * <p>出厂值 20 与 {@code ConfigManager.DEFAULT_VILLAGER_HEALTH} 必须一致 ——
      * 后者是读盘归一化在遇到 NaN 时用的兜底值。两处的一致性由
-     * {@code VillagerHealthDefaultsTest} 断言（M20）。</p>
+     * {@code ConfigManagerTest#villagerHealthDefaultMatchesGameConfig} 断言（M20）。</p>
      */
     private double villagerHealth = 20.0;
     /** 掉线重连窗口（秒），0 = 关闭重连（掉线即离开） */
