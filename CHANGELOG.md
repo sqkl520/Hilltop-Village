@@ -8,6 +8,23 @@
 > 与 PlaceholderAPI 集成；另有若干运维可见的提示改进。
 > 测试套件 991 → 1036 项（Failures 0 / Errors 0 / Skipped 1）。
 
+### Fixed（2026-11-29 — 全量审计批 1：YAML 网关与校验器集群，8 项）
+
+> 全量审计的**批 1**：`CF9` + `CF1` + `CF12` + `D14` + `CF11` + `CF2` + `D17` + `L66`。
+> 全报告唯一一条能把整台服务器一次启动打成「无任何可用竞技场 + 全部配置只读 + 拒绝从模板重建」
+> 的路径，且不可自愈。八条同源，必须同一个 commit：它们共用 `YamlFiles.Status`、`quarantine()`
+> 与调用方的 `usable` 语义。测试套件 1037 → 1047 项（Failures 0 / Errors 0 / Skipped 1）。
+> **行为变更（运维可见）**：一批手写配置文件不再被隔离，改为「照常生效 + 一条 WARNING」。
+
+- **【CF9】`arenasValidator` 不再把「富竞技场后面跟一个只写 `world` 的竞技场」判成截断**：管理员按仓库自带文档给第二个竞技场写 `arena2: {world: hilltop_arena2}` 是完全合法的部署写法（`ArenaManager.validationFailure` 明写「`core` 缺失合法 = 未部署」），旧实现却报 `arena 'arena2' has only [world] — looks like a truncated write` 并 `Files.move` 把整份 `arenas.yml` 改名成 `arenas.yml.corrupt.<stamp>` —— 结果是 0 个竞技场可用、闸门只读、`initSettingsFile` 因「文件缺失 + 有 `.corrupt`」拒绝从模板重建，恢复时只把文件改名回去还会被同一形状再隔离一次（必须改文件结构才能出环）。判别前提「`world` 永远不会是插件写入的第一个键」只对**插件写入**成立，而该校验器同样跑在手写文件上。现该形状与「空竞技场段」一律降为 WARNING（文件照用照写），由 `ArenaManager.load` 已有的逐竞技场 `Skipping invalid arena definition ...` 路径处理。真正该 fatal 的只剩「顶层没有 `arenas` 段」
+- **【CF12】`gameSettingsValidator` 不再要求 ≥3 个已知顶层键**：实跑 `villager-health: 200.0` + `min-players: 2` 会被判 `SUSPECT / usable=false / renamed`，而加载器的契约是逐键 `if (contains)`、缺键保持默认值（`ConfigManager` 多处明写），所以 1~2 个键完全合法——这是「刻意最小化的覆盖文件」，不是「截断的出厂文件」，本层无法区分两者。现改为只告警（`only N known top-level key(s) present`），文件照常使用与写回；fatal 只剩「没有 YAML 文档」
+- **【D14】`displayValidator` 移入 `DisplayConfigLoader` 并改用加载器真正读取的键集**：旧的 `DISPLAY_BOARD_KEYS = {enabled, lines, title}` 缺 `refresh-ticks`，`DISPLAY_TAB_KEYS` 缺 `refresh-ticks` / `header-footer-mode` / `player-name`，于是 `scoreboard: {refresh-ticks: 5}`、`tab: {header-footer-mode: always}`、`tab: {player-name: ...}` 这三种 **`DisplayConfigLoader.parse` 零 warning 接受、出厂模板注释里明确推荐** 的写法，全被判 `bare header (truncated file?)` 并隔离，重启后 `isQuarantined` 让插件永远拒绝重建——整个 scoreboard/tab 布局退回出厂默认且日志错误地归咎于「truncated」。现两份清单改为 `DisplayConfigLoader.BOARD_KEYS` / `TAB_KEYS`（与解析分支同文件、同常量），只用于「拼错的子键」告警；`validator()` 也随之搬进加载器，判定「这份文件像不像展示配置」所依据的知识与解析器本体不可能再漂移
+- **【CF1】`YamlFiles.load` 拆开读层与解析层的 `catch`，新增 `Status.READ_FAILED`**：`Files.readString` 与 `yaml.loadFromString` 共用一个 `try` 时，一次杀软占用或一次「用 GBK 编辑器存了 UTF-8 文件」（`game-settings.yml` / `messages.yml` / `display.yml` 中文注释密集，这是现实来源）都会被归成 `PARSE_FAILED` 并把**字节完好**的文件改名隔离。现读层失败一律 `READ_FAILED` + **不动磁盘** + 本进程只读（对齐 `StatsManager` 对同一风险的既有处理）；`MalformedInputException` 单独提示「该文件不是合法 UTF-8，请用 UTF-8 重存」。只有真的解析不动的内容才 `PARSE_FAILED`
+- **【CF11】新增 `YamlFiles.newestQuarantinedCopy()`，四处恢复提示改成点名真实存在的文件**：`corruptFile()` 返回固定的 `<name>.corrupt`，而 `quarantine()` 正常路径**总是**写 `<name>.corrupt.<yyyyMMdd-HHmmss-SSS>`——固定名只在「同一毫秒隔离上千次」的兜底分支才出现。于是 `ConfigManager` 三处与 `ShopConfigLoader` 一处的 `isQuarantined` 分支都在打印一个盘上不存在的文件名，管理员按提示找不到现场，唯一正确的补救动作（把带时间戳的那份复制回原名）反而没被传达。现按时间戳字典序取最新一份，文案同时给出可执行动作「把它复制回 `<name>` 后 reloadconfig/重启」
+- **【L66】`GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS` 收敛成唯一一份公共常量**：此前 `YamlFiles` 与 `ConfigManager` 各持一份手工镜像（当前 21 项一致），两处 javadoc 都写「改动时两处必须同步」。`ConfigManager.KNOWN_TOP_LEVEL_KEYS` 现直接引用 `YamlFiles` 的 `public static final`，新增顶层段只有一处要改；`SpawnSpreadMergeWhitelistTest` 的相等性测试保留为「别名仍指向同一份」的回归网
+- **【CF2 + D17】补齐这两条路径的测试覆盖**：`YamlFilesTest` 新增 10 个用例——读失败（路径被目录占据）显式断言 `READ_FAILED` 且**不移动文件**、GBK 编码变体断言原字节逐字节保留、解析失败对照用例（证明两条链没有合并回一条）、`newestQuarantinedCopy` 的三个用例（含端到端对齐 `quarantine()` 真实落点），以及 **D17 的表驱动用例**：从 `DisplayConfigLoader.BOARD_KEYS` / `TAB_KEYS` 生成「每种最小形状」，断言「加载器零 warning 接受 ⇒ 校验器必须放行」——将来新增板级键时覆盖面自动扩大，D14 的漂移对 CI 不再不可见
+- **【本波的内部分层调整】新增 `YamlFiles.Verdict`（`WARNING` / `FATAL`）取代「返回字符串 = 全部隔离」**：哨兵从两态变三态是这批修复的**前提**——只把 CF9/CF12/D14 的判级从 SUSPECT 改成「打条日志就返回 `null` 配置」等于让文件从「被隔离」变成「读不到也不能用」（`YamlFiles.load` 在 `SUSPECT` 时 `config` 就是 `null`，而 `ArenaManager.load` 与 `ConfigManager.initDisplayFile` 都把 `usable=false` 当成「不写盘」），反而更难诊断。因此必须让「合法但非典型」返回 `usable=true` + 一条 WARNING，只把「根本不可能是配置」留给隔离。同时新增 `Loaded.readFromDisk()` 作为闸门与各模块只读集合的**解封判据**（覆盖 `OK` 与新增的 `OK_WITH_WARNING`），避免下次新增状态时静默失去解封能力
+
 ### Fixed（2026-11-29 — 全量审计批 0：机械清理 / 死代码 / 注释纠错 / 用户可见文案）
 
 > 全量审计（`docs/01-reviews/full-audit-2026-11-25/00-AUDIT-REPORT.md`，127 条）的**批 0**：

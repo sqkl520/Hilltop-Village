@@ -2,11 +2,13 @@ package com.hilltopvillage.util;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.MalformedInputException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.logging.Logger;
@@ -41,13 +43,24 @@ public final class YamlFiles {
      *
      * @param config  解析并通过哨兵的配置；不可用时为 {@code null}
      * @param status  读盘结论
-     * @param detail  不可用的原因（写进日志/供调用方展示）；正常时为 {@code null}
+     * @param detail  不可用的原因（写进日志/供调用方展示）；完全正常时为 {@code null}
      */
     public record Loaded(YamlConfiguration config, Status status, String detail) {
 
         /** 是否可以安全使用这份配置（含「文件不存在 → 空的可写配置」这一合法情形）。 */
         public boolean usable() {
             return config != null;
+        }
+
+        /**
+         * 「文件确实存在、读到了并可用」——{@code ABSENT} 之外的所有 usable 情形。
+         *
+         * <p>闸门与各模块的只读集合用它作为<b>解封</b>判据，而不是枚举 {@code OK}：
+         * 新增一个「可用但有告警」的状态时，写成 {@code status == OK} 的地方会静默失去解封能力，
+         * 于是管理员把文件修好后仍然一整个进程都不能保存。</p>
+         */
+        public boolean readFromDisk() {
+            return config != null && status != Status.ABSENT;
         }
     }
 
@@ -56,6 +69,20 @@ public final class YamlFiles {
         ABSENT,
         /** 文件存在，解析通过且语义哨兵通过 */
         OK,
+        /**
+         * 文件存在、解析通过、语义哨兵只报了「非典型形态」→ <b>可用且可写</b>，只是打一条 WARNING。
+         *
+         * <p>与 {@link #SUSPECT} 的分界是「能不能确定它不可能是配置」：这里是「可能是，只是不常见」
+         * （例如只写了 2 个键的覆盖文件、富竞技场后面跟一个只写 world 的竞技场）。</p>
+         */
+        OK_WITH_WARNING,
+        /**
+         * 读盘失败（I/O 或编码问题）→ <b>不隔离</b>，原文件原样留在磁盘上，本进程只读。
+         *
+         * <p>与 {@link #PARSE_FAILED} 刻意分开：字节可能是<b>完好</b>的（GBK 存盘、杀毒软件临时占用），
+         * 把这类文件改名成 {@code .corrupt} 等于用一个不可逆动作处理一个「只是这次读不到」的问题。</p>
+         */
+        READ_FAILED,
         /** 解析失败 → 已隔离为 {@code *.corrupt} */
         PARSE_FAILED,
         /** 解析成功但语义哨兵不通过 → 已隔离为 {@code *.corrupt} */
@@ -65,38 +92,121 @@ public final class YamlFiles {
     }
 
     /**
+     * 语义哨兵的返回值：{@code null} = 完全没问题；否则「为什么」+「严重到要不要隔离」。
+     *
+     * <p><b>为什么哨兵不能只返回一个字符串</b>（本波修复的核心）：本仓库的配置同时有
+     * <b>插件写入</b>与<b>人工编辑</b>两个作者，两者的「典型形状」不同。旧哨兵只有
+     * 「通过 / 不通过」两态，于是每一处「看起来不像出厂文件」的判断都只能接到
+     * {@code Files.move + 锁只读 + 拒绝从模板重建} 这条不可逆链上——富竞技场后面跟一个
+     * 只写 {@code world} 的竞技场、只写了 2 个键的覆盖文件、只写 {@code refresh-ticks} 的
+     * display.yml，全都会让真配置消失。</p>
+     *
+     * <p>现在只有<b>根本不可能是配置</b>的形状（空/无 YAML 文档/不是一个映射）才
+     * {@link #fatal(String)}；「合法但非典型」一律 {@link #warning(String)}：文件照常使用、
+     * 照常可写，日志留一条能看懂的 WARNING。</p>
+     *
+     * @param severity 严重度
+     * @param detail   面向管理员的英文说明（写进日志）
+     */
+    public record Verdict(Severity severity, String detail) {
+
+        public enum Severity {
+            /** 可用；只是形状不常见，打一条 WARNING 供诊断 */
+            WARNING,
+            /** 根本不可能是这份文件的配置 → 隔离 */
+            FATAL
+        }
+
+        public Verdict {
+            Objects.requireNonNull(severity, "severity");
+            Objects.requireNonNull(detail, "detail");
+        }
+
+        /** 合法但非典型：文件照用、照写，只打一条 WARNING。 */
+        public static Verdict warning(String detail) {
+            return new Verdict(Severity.WARNING, detail);
+        }
+
+        /** 根本不可能是配置：隔离整份文件。 */
+        public static Verdict fatal(String detail) {
+            return new Verdict(Severity.FATAL, detail);
+        }
+
+        /** 是否严重到必须隔离。 */
+        public boolean fatal() {
+            return severity == Severity.FATAL;
+        }
+    }
+
+    /**
      * 读盘 + 校验 + 失败隔离。
      *
      * <p>隔离用 {@link Files#move} 而不是 {@code File.renameTo}：{@code renameTo} 跨文件系统会静默返回
      * false，{@code Files.move} 会抛异常，才能如实记录「隔离失败、原件保留」。</p>
      *
+     * <p><b>读失败与解析失败必须分开处理</b>（CF1）：{@code Files.readString} 与
+     * {@code loadFromString} 共用一个 {@code catch} 时，一次杀软占用或一次「用 GBK 编辑器存了 UTF-8 文件」
+     * 都会被归成 {@code PARSE_FAILED} 并把<b>字节完好</b>的文件改名。隔离是重命名，不是删除，但对管理员
+     * 来说后果一样：原文件从数据目录消失、本进程拒写、日志只说「解析失败」。所以读层失败一律
+     * {@link Status#READ_FAILED} + <b>不动磁盘</b>，只有真的解析不动的内容才隔离。</p>
+     *
      * @param file      目标文件
-     * @param validator 语义哨兵：返回 null = 通过；返回字符串 = 「为什么可疑」（写进日志）。
+     * @param validator 语义哨兵：返回 {@code null} = 通过；返回 {@link Verdict#fatal} = 隔离；
+     *                  返回 {@link Verdict#warning} = 可用但要打一条 WARNING。
      *                  没有哨兵时传 {@code null}（只读文件、纯解析校验场景）
      * @param logger    日志出口（Bukkit 侧传 {@code plugin.getLogger()}）
      * @return 读盘结果；{@code usable() == false} 时调用方必须拒绝写盘
      */
-    public static Loaded load(File file, Function<YamlConfiguration, String> validator, Logger logger) {
+    public static Loaded load(File file, Function<YamlConfiguration, Verdict> validator, Logger logger) {
         if (!file.exists()) {
             return new Loaded(new YamlConfiguration(), Status.ABSENT, null);
         }
-        YamlConfiguration yaml = new YamlConfiguration();
-        String raw;
+        final String raw;
         try {
             raw = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-            // 空文件 / 只有空白 = 截断写最典型产物。文件已存在 ⇒ 不可能是首次运行
-            if (raw.isBlank()) {
-                return quarantine(file, Status.SUSPECT, "file is empty or has no YAML document", logger);
-            }
+        } catch (MalformedInputException invalidEncoding) {
+            // 字节完好、只是不是 UTF-8（GBK/ANSI 编辑器存盘是常见来源）⇒ 绝不隔离。
+            // 隔离对这份文件毫无帮助：把它改回 UTF-8 再读一次就好，而改名会让管理员先去找文件。
+            return readFailed(file, "the file is not valid UTF-8 (re-save it as UTF-8): "
+                    + invalidEncoding, logger);
+        } catch (IOException readFailure) {
+            // 文件被占用 / 权限 / 盘掉线。StatsManager 对同一风险刻意不隔离，此处对齐。
+            return readFailed(file, "the file could not be read: " + readFailure, logger);
+        }
+        // 空文件 / 只有空白 = 截断写最典型产物。文件已存在 ⇒ 不可能是首次运行
+        if (raw.isBlank()) {
+            return quarantine(file, Status.SUSPECT, "file is empty or has no YAML document", logger);
+        }
+        YamlConfiguration yaml = new YamlConfiguration();
+        try {
             yaml.loadFromString(raw);                       // 解析错误会真的抛出来
         } catch (Exception parseFailure) {
             return quarantine(file, Status.PARSE_FAILED, parseFailure.toString(), logger);
         }
-        String reason = validator == null ? null : validator.apply(yaml);
-        if (reason != null) {
-            return quarantine(file, Status.SUSPECT, reason, logger);
+        Verdict verdict = validator == null ? null : validator.apply(yaml);
+        if (verdict != null && verdict.fatal()) {
+            return quarantine(file, Status.SUSPECT, verdict.detail(), logger);
+        }
+        if (verdict != null && verdict.severity() == Verdict.Severity.WARNING) {
+            // 合法但非典型：文件照用、照写，只留一条可诊断的 WARNING（不隔离 = 不惩罚手写文件）
+            logger.warning(file.getName() + ": " + verdict.detail()
+                    + " — the file is legal and will be used as-is (nothing was renamed)");
+            return new Loaded(yaml, Status.OK_WITH_WARNING, verdict.detail());
         }
         return new Loaded(yaml, Status.OK, null);
+    }
+
+    /**
+     * 读层失败：原文件一字不动，本进程对该文件只读。
+     *
+     * <p>打 SEVERE 而不只是返回状态，是因为调用方多数只判 {@code usable()} 并降级到一个更安静的
+     * 提示（"running with defaults"）；没有这一行就没人知道「文件没坏、只是读不到」。</p>
+     */
+    private static Loaded readFailed(File file, String detail, Logger logger) {
+        logger.severe(file.getName() + " could not be read (" + detail + "); the file was left untouched"
+                + " and this run is READ-ONLY for it. Fix the cause (encoding/permissions/file lock)"
+                + " and run /hilltop reloadconfig, or restart the server");
+        return new Loaded(null, Status.READ_FAILED, detail);
     }
 
     /**
@@ -184,6 +294,38 @@ public final class YamlFiles {
     }
 
     /**
+     * 磁盘上**最新一份**隔离产物；一份都没有时返回 {@code null}（CF11）。
+     *
+     * <p><b>为什么需要它：</b>所有「文件缺失但有隔离现场」的恢复提示此前都点名
+     * {@link #corruptFile}——一个 {@link #quarantine} 在正常路径下<b>从不产生</b>的固定名
+     * （真实落点总是带毫秒时间戳，见 {@link #quarantinedCopy}）。于是管理员按提示去数据目录找
+     * {@code game-settings.yml.corrupt} 什么也找不到，唯一正确的补救步骤（把带时间戳的那份复制回
+     * 原名再重启）反而没被传达。这里把提示里该写的名字算出来，让每个调用点都能说真话。</p>
+     *
+     * <p>「最新」按文件名<b>字典序</b>取最大：时间戳格式固定为 {@code yyyyMMdd-HHmmss-SSS}，
+     * 定长且高位在前，字典序即时间序；同毫秒的 {@code -2}、{@code -3} 序号后缀也天然排在后面。
+     * 固定名 {@code <name>.corrupt} 是前缀形式，字典序上恒小于任何带时间戳的名字，因此只在
+     * 「只剩下历史固定名」时才被选中——这正是期望的语义。</p>
+     */
+    public static File newestQuarantinedCopy(File file) {
+        File fixed = corruptFile(file);
+        String prefix = file.getName() + ".corrupt.";
+        File dir = file.getAbsoluteFile().getParentFile();
+        File[] siblings = dir == null ? null : dir.listFiles();
+        File newest = null;
+        if (siblings != null) {
+            for (File sibling : siblings) {
+                if (!sibling.getName().startsWith(prefix)) continue;
+                if (newest == null || sibling.getName().compareTo(newest.getName()) > 0) {
+                    newest = sibling;
+                }
+            }
+        }
+        if (newest != null) return newest;
+        return fixed.exists() ? fixed : null;
+    }
+
+    /**
      * 「这个文件当前处于隔离态」——**磁盘与闸门两个信号缺一不可**。
      *
      * <p>为什么必须两个都看，而不是挑一个：</p>
@@ -228,33 +370,63 @@ public final class YamlFiles {
     // 这一层是「拦住截断却解析成功」的唯一手段：实测 0 字节、截在列表中间、截在字符串中间
     // 都能被 snakeyaml 成功解析。哨兵只对「文件已存在」生效（文件不存在时 load() 直接返回
     // ABSENT，不会调用 validator），因此首次运行不会被误杀。
+    //
+    // 【本波的判级纪律（CF9 / CF12 / D14 的共同结论）】
+    // 隔离（Files.move + 锁只读 + 拒绝从模板重建）是**不可逆**动作，只留给「根本不可能是配置」
+    // 的形状：没有 YAML 文档、顶层不是映射、这一份文件的核心段整个不存在。凡是「合法但非典型」
+    // ——稀疏覆盖文件、富段后面跟薄段、只写了一个板级标量的 display.yml——一律 Verdict.warning：
+    // 文件照用照写，日志留一条可诊断的 WARNING。
+    //
+    // 为什么必须连 usable 语义一起放宽：load() 在 fatal 时返回 config == null，而调用方
+    // （ArenaManager.load / ConfigManager.initDisplayFile）把 usable == false 当成「不写盘」。
+    // 只把判级从 SUSPECT 改成「打条日志就返回 null 配置」等于让文件从「被隔离」变成
+    // 「读不到也不能用」，反而更难诊断。
     // ------------------------------------------------------------------
 
+    /**
+     * 文件里连一个顶层键都没有 = 没有 YAML 文档（纯注释 / {@code {}} / 空文件已在 load 里被拦下）。
+     *
+     * <p>这是唯一一类「与配置内容无关」的形态：它不携带任何信息，也就不可能是一份配置。</p>
+     */
+    private static boolean hasNoDocument(YamlConfiguration yaml) {
+        return yaml.getKeys(false).isEmpty();
+    }
+
     /** {@code arenas.yml} 的哨兵。{@code ArenaManager} 持有该文件的 gate，三个写入方共用。 */
-    public static Function<YamlConfiguration, String> arenasValidator() {
+    public static Function<YamlConfiguration, Verdict> arenasValidator() {
         return yaml -> {
-            // ① schema-version：存在就要求 ≥1；缺键放行（旧版文件可能没有）
-            if (yaml.contains("schema-version") && yaml.getInt("schema-version", 0) < 1) {
-                return "schema-version is present but invalid: " + yaml.get("schema-version");
+            if (hasNoDocument(yaml)) {
+                return Verdict.fatal("the file contains no YAML document (only comments or an empty map)");
             }
-            // ② 顶层必须有 arenas 段——截在 arenas 段之前的文件不会有它
+            // ① schema-version：存在就要求 ≥1；缺键放行（旧版文件可能没有）。
+            //    值非法不隔离 —— ArenaManager 读它时本就有默认值，一个坏的数字不该让整份
+            //    竞技场配置消失（这是 CF12 同族的「形状判断不得当隔离触发器」）。
+            String schemaWarning = null;
+            if (yaml.contains("schema-version") && yaml.getInt("schema-version", 0) < 1) {
+                schemaWarning = "schema-version is present but invalid: " + yaml.get("schema-version");
+            }
+            // ② 顶层必须有 arenas 段——截在 arenas 段之前的文件不会有它。
+            //    这一条保留 fatal：顶层有内容却没有 arenas 段时，本文件对加载器毫无意义，
+            //    而同层的 lobby / 大厅出生点等配置只能靠隔离现场保住（那些键写不回去）。
             if (!(yaml.get("arenas") instanceof ConfigurationSection arenas)) {
-                return "top-level 'arenas' section is missing";
+                return Verdict.fatal("top-level 'arenas' section is missing");
             }
             Set<String> arenaIds = arenas.getKeys(false);
-            // ③ 「arenas 空 + lobby/default-arena 还在」只可能是截断（出厂模板 arenas 有 3 个子键）
-            if (arenaIds.isEmpty()
-                    && (yaml.contains("default-arena") || yaml.contains("lobby"))) {
-                return "'arenas' section is empty while default-arena/lobby still exist";
-            }
+            // ③ arenas 空：段在、只是没有竞技场。0 个竞技场是合法状态（出厂模板以外的部署常见），
+            //    因此不再按截断处理；「arenas 是空的但 lobby/default-arena 还在」同样只是非典型，
+            //    照用 + WARNING（旧实现把它当截断证据 → 整份文件改名，与 CF9 同一类误杀）。
             if (arenaIds.isEmpty()) {
-                return null;
+                if (yaml.contains("default-arena") || yaml.contains("lobby")) {
+                    return Verdict.warning("the 'arenas' section has no arenas while default-arena/lobby still exist"
+                            + " (truncated write? 0 arenas will load; add arenas and run /hilltop reloadconfig)");
+                }
+                return schemaWarning == null ? null : Verdict.warning(schemaWarning + " (0 arenas declared)");
             }
-            // ④ 至少要有一个竞技场声明了非空 world，否则这份文件不可能是正常写出的结果。
-            //    world 缺失/非字符串/空白 ⇒ ArenaManager.readDefinition 会把它 skip 掉，
-            //    「一个能用的都不剩」与「整份文件写坏了」在本层无法区分，按可疑处理更安全。
+            // ④ 至少要有一个竞技场声明了非空 world，否则 ArenaManager.readDefinition 会把它们全部
+            //    skip 掉。这里同样只告警不隔离：ArenaManager.load 随后会为每个竞技场打一条
+            //    「Skipping invalid arena definition ...」点名原因，可诊断性比整份改名的黑箱好得多。
             boolean anyUsableWorld = false;
-            // ⑤ 截断特征（fix-round1 monsters-config-dc-003：修掉「只有 world」的误杀）
+            // ⑤ 截断特征（fix-round1 monsters-config-dc-003 + CF9）
             //
             //    旧实现把「键集合被 {world} 覆盖」直接当作截断签名，于是
             //    arenas:<id>: { world: xxx } 会被判 SUSPECT → 整份文件改名 .corrupt →
@@ -262,27 +434,15 @@ public final class YamlFiles {
             //    ArenaManager.validationFailure：「core 缺失是合法的（core == null 表示尚未部署）」，
             //    且 readDefinition 对缺 game 段走 Builder 初值，所以最小竞技场段是合法配置。
             //
-            //    为什么裸 {world} 不能当截断证据——按本仓库全部写入方的实际键序核对：
-            //      · 出厂文件 arenas.yml:44 起：display-name → enabled → world → waiting-location …
-            //      · AdminDeployManager.saveSpawnPoints：spawn-points → mob-spawn-points →
-            //        villagers → core.* → waiting-location（全在 world 之后）
-            //    world 永远不是第一个落入段里的键，而写到一半只会留下键序的【前缀】。因此任何
-            //    写入方的截断产物都不可能是「只有 world」：要么是空竞技场段（`arena1: {}`），
-            //    要么至少带 display-name / enabled / spawn-points（三者都不在本白名单内，天然不触发）。
-            //
-            //    据此保留两种可复现的真截断形态：
-            //      (a) 空竞技场段 —— 永远可疑；
-            //      (b) 薄段出现在至少一个【饱满】竞技场之后 —— 截断只砍文件尾部，前面不可能变薄。
-            //    「饱满」= 键集合里存在白名单之外的键。单竞技场的裸 {world} 文件两种都不命中，
-            //    按合法放行。代价如实记录：若被放过的真是一份被截断的极简文件，后果是该竞技场
-            //    显示「地图缺失 / 未部署」（可见、可用向导重建）；而假阳性的后果是整份配置被隔离、
-            //    registry 清空、进程拒写。两害相权，前者可自愈，后者不能。
-            //
-            //    实测补充（本回合 probe 结论）：`arena1:` 后面什么都不写（无值、无 `{}`）时，
-            //    YamlConfiguration 会把该键整个丢弃，解析结果是 arenas 段**自身为空**、
-            //    arenaIds=[]，根本走不到本分支，而是落到上面的分支 ③。这是既有的、本次未改动的
-            //    行为；出厂文件的截断会被 ③ 的 lobby/default-arena 信号接住。
+            //    **CF9** 又从同一前提里抓出第二个误杀：把「薄段出现在一个饱满竞技场之后」当成
+            //    截断证据。这个推理只对**插件写入**成立（写中断只会留下键序前缀），而本文件同样
+            //    服务人工编辑——管理员照着仓库文档给第二个竞技场写 `arena2: {world: xxx}` 是完全
+            //    合法的部署方式，结果整份 arenas.yml 被改名、所有竞技场消失。
+            //    现在两种形态都只 WARNING：真的被截断的那份文件里，尾部薄竞技场会以
+            //    「未部署」出现在 /hilltop list 里（可见、可用向导重建），比整份配置消失好得多。
             boolean sawRichArena = false;
+            boolean sawEmptyArena = false;
+            boolean sawThinAfterRich = false;
             for (String id : arenaIds) {
                 ConfigurationSection arena = arenas.getConfigurationSection(id);
                 if (arena == null) {
@@ -294,41 +454,85 @@ public final class YamlFiles {
                 }
                 Set<String> arenaKeys = arena.getKeys(false);
                 boolean thin = arenaKeys.stream().allMatch(ARENA_TRUNCATION_ALLOWED_KEYS::contains);
-                if (thin && (arenaKeys.isEmpty() || sawRichArena)) {
-                    return "arena '" + id + "' has only " + arenaKeys
-                            + " — looks like a truncated write";
+                if (thin && arenaKeys.isEmpty()) {
+                    sawEmptyArena = true;
+                } else if (thin && sawRichArena) {
+                    sawThinAfterRich = true;
                 }
                 if (!thin) {
                     sawRichArena = true;
                 }
             }
             if (!anyUsableWorld) {
-                return "no arena declares a non-blank 'world'";
+                return Verdict.warning("no arena declares a non-blank 'world'"
+                        + " (every arena will be skipped; check arenas.*.world)");
             }
-            return null;
+            if (sawEmptyArena) {
+                return Verdict.warning("an arena section is completely empty"
+                        + " (truncated write? that arena will be skipped)");
+            }
+            if (sawThinAfterRich) {
+                return Verdict.warning("an arena declares only " + ARENA_TRUNCATION_ALLOWED_KEYS
+                        + " after a fuller arena (truncated write? the minimal form itself is legal)");
+            }
+            return schemaWarning == null ? null : Verdict.warning(schemaWarning);
         };
     }
 
-    /** {@code nodes.yml} 的哨兵：顶层 {@code nodes} 必须存在且是列表；空列表合法（0 节点是正常状态）。 */
-    public static Function<YamlConfiguration, String> nodesValidator() {
-        return yaml -> yaml.isList("nodes") ? null : "top-level 'nodes' list is missing";
+    /**
+     * {@code nodes.yml} 的哨兵：顶层 {@code nodes} 必须存在且是列表；空列表合法（0 节点是正常状态）。
+     *
+     * <p><b>这一条保留 fatal</b>（不在 CF9/CF12/D14 的放宽范围内）：{@code NodeSystem.loadNodesFromConfig}
+     * 对「不可用」的处理是<b>保留现有节点、拒绝写入</b>，对「可用但没有 nodes 列表」的处理是把这个竞技场
+     * 的节点全部判定为已删除并清掉。也就是说，放行一个丢了 {@code nodes:} 键的截断文件，代价是
+     * 内存里的节点全没、下一次保存把磁盘上的节点列表也写成空的——这不是「非典型但合法」，
+     * 而是加载器无法与「管理员真的想删掉全部节点」区分的形态，只有 {@code nodes: []} 才是后者。</p>
+     */
+    public static Function<YamlConfiguration, Verdict> nodesValidator() {
+        return yaml -> {
+            if (hasNoDocument(yaml)) {
+                return Verdict.fatal("the file contains no YAML document (only comments or an empty map)");
+            }
+            return yaml.isList("nodes")
+                    ? null
+                    : Verdict.fatal("top-level 'nodes' list is missing (a truncated file? write"
+                            + " 'nodes: []' if you really want zero nodes)");
+        };
     }
 
     /**
-     * {@code game-settings.yml} 的哨兵：至少命中 3 个已知顶层键。
+     * {@code game-settings.yml} 的哨兵：已知顶层键的命中数只作为<b>告警</b>，不再作为隔离判据。
      *
-     * <p>键集合镜像 {@code ConfigManager.KNOWN_TOP_LEVEL_KEYS}（该字段为 private，无法直接引用；
-     * 改动时两处必须同步）。出厂文件 322 行、19 个顶层键，命中 3 的下限极宽松。</p>
+     * <p><b>CF12</b>：旧实现要求 ≥3 个已知顶层键，理由是「出厂文件有 19 个键，3 很宽松」。
+     * 但加载器的契约是逐键 {@code if (contains)}——缺键 = 保持默认值（{@code ConfigManager}
+     * 多处明写），所以一个只写 {@code villager-health: 200.0} + {@code min-players: 2} 的
+     * 覆盖文件是完全合法的配置，却被判 SUSPECT、整份改名、本进程拒写，且因为留下
+     * {@code .corrupt} 而拒绝从模板重建——与 CF9 同级的不可逆误杀。</p>
+     *
+     * <p>现在命中不足只打 WARNING：它对管理员仍然有用（「你这份文件里几乎没有一个我认识的键，
+     * 是不是放错了文件 / 缩进错了？」），但代价不再是把文件没收。</p>
+     *
+     * @see #GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS
      */
-    public static Function<YamlConfiguration, String> gameSettingsValidator() {
+    public static Function<YamlConfiguration, Verdict> gameSettingsValidator() {
         return yaml -> {
+            if (hasNoDocument(yaml)) {
+                return Verdict.fatal("the file contains no YAML document (only comments or an empty map)");
+            }
             int hits = 0;
             for (String key : GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS) {
                 if (yaml.contains(key)) {
                     hits++;
                 }
             }
-            return hits >= 3 ? null : "only " + hits + " known top-level key(s) present (need >= 3)";
+            if (hits >= 3) {
+                return null;
+            }
+            // 拼写错误由 ConfigManager.warnUnknownTopLevelKeys 单独点名（它知道每个键的语义），
+            // 这里只回答「你这份文件几乎不含我认识的键」——两者不重复刷同一句话。
+            return Verdict.warning("only " + hits + " known top-level key(s) present (out of "
+                    + GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS.size() + "); a sparse override file is legal"
+                    + " (missing keys keep their defaults), just double-check it is the right file");
         };
     }
 
@@ -348,8 +552,11 @@ public final class YamlFiles {
      * 真正该拦的形态（0 个段 = 截断在第一个段之前、段内全是拼错/未知键 = 写到一半或写坏）
      * 依然被拦住，只是不再因为缺一个可选键而误杀整份文件。</p>
      */
-    public static Function<YamlConfiguration, String> monstersConfigValidator() {
+    public static Function<YamlConfiguration, Verdict> monstersConfigValidator() {
         return yaml -> {
+            if (hasNoDocument(yaml)) {
+                return Verdict.fatal("the file contains no YAML document (only comments or an empty map)");
+            }
             int sections = 0;
             for (String key : yaml.getKeys(false)) {
                 ConfigurationSection section = yaml.getConfigurationSection(key);
@@ -358,10 +565,13 @@ public final class YamlFiles {
                 }
                 sections++;
                 if (MONSTER_KNOWN_KEYS.stream().noneMatch(section::contains)) {
-                    return "monster section '" + key + "' has none of the known keys " + MONSTER_KNOWN_KEYS;
+                    return Verdict.fatal("monster section '" + key + "' has none of the known keys "
+                            + MONSTER_KNOWN_KEYS);
                 }
             }
-            return sections >= 1 ? null : "no monster section found (file truncated before the first entry?)";
+            return sections >= 1
+                    ? null
+                    : Verdict.fatal("no monster section found (file truncated before the first entry?)");
         };
     }
 
@@ -379,70 +589,36 @@ public final class YamlFiles {
             "cooldown-ticks", "stun-duration-ticks", "airdrop-mob-count",
             "explode-damage-multiplier", "entity-explosion");
 
-    /**
-     * {@code display.yml} 的哨兵：顶层至少一个展示段，且段内不能只剩段头。
-     *
-     * <p><b>为什么这里不能只靠「能不能解析」：</b>{@code display.yml} 的主体是一份结构化的
-     * {@code lines} / {@code header} / {@code footer} 列表，而截断最典型的产物正好落在结构边上——
-     * 写到一半中断时，剩下的可能是 {@code scoreboard:} 孤零零一个段头，也可能把 {@code lines}
-     * 截成标量。snakeyaml 对这两种形态都能<b>成功解析</b>（段头 = 空段，标量 = 合法标量），
-     * 于是「解析通过」完全无法区分「服主故意留空」与「文件被截断」。所以判定必须落在语义上：
-     * 段头无任何已知子键 = 截断特征；{@code lines} 不是列表 = 不是加载器能消费的形态。</p>
-     *
-     * <p><b>刻意的非规则：</b>{@code lines: []} 是<b>合法</b>的「只留标题」，绝不当成截断——
-     * 空文件已被 {@link #load} 的 {@code raw.isBlank()} 分支拦下，这里的空列表只可能来自
-     * 管理员显式书写。同理，缺 {@code lines} 键 = 恢复出厂布局，也不可疑。</p>
-     *
-     * <p><b>一个必须知道的 Bukkit 细节：</b>真正「只剩段头」的 {@code scoreboard:}（后面一个子键都没有）
-     * 在 snakeyaml 里值就是 {@code null}，{@code YamlConfiguration} 会把该键整个丢弃
-     * （{@code contains}/{@code getValues} 都看不到它）。因此这种最典型的截断形态<b>不会</b>
-     * 走到下面的「bare header」分支，而是落进第 ① 条「两段都没有」——判定结论同样是 SUSPECT，
-     * 只是文案不同。下面的 bare-header 分支覆盖的是另一种形态：段还在、但子键全是未知名字
-     * （典型是写到一半或拼错键名），此时段对象仍然存在。</p>
-     */
-    public static Function<YamlConfiguration, String> displayValidator() {
-        return yaml -> {
-            ConfigurationSection board = yaml.getConfigurationSection("scoreboard");
-            ConfigurationSection tab = yaml.getConfigurationSection("tab");
-            // ① 两段都没有 → 不可能是正常的展示配置（截断在第一个段之前，或顶层被写坏）
-            if (board == null && tab == null) {
-                return "neither 'scoreboard' nor 'tab' section is present";
-            }
-            // ② 段存在但一个已知子键都没有 = 只剩段头，典型截断产物
-            if (board != null && DISPLAY_BOARD_KEYS.stream().noneMatch(board::contains)) {
-                return "the 'scoreboard' section is a bare header (truncated file?)";
-            }
-            if (tab != null && DISPLAY_TAB_KEYS.stream().noneMatch(tab::contains)) {
-                return "the 'tab' section is a bare header (truncated file?)";
-            }
-            // ③ lines 若存在必须是列表；空列表合法（只留标题），不在此判可疑
-            if (board != null && board.contains("lines") && !board.isList("lines")) {
-                return "scoreboard.lines must be a list";
-            }
-            return null;
-        };
-    }
-
-    /** {@code scoreboard} 段的任一已知子键即可证明它不是「只剩段头」。 */
-    private static final Set<String> DISPLAY_BOARD_KEYS = Set.of("enabled", "lines", "title");
-
-    /** {@code tab} 段的任一已知子键即可证明它不是「只剩段头」。 */
-    private static final Set<String> DISPLAY_TAB_KEYS = Set.of("enabled", "header", "footer", "contexts");
+    // display.yml 的哨兵已移出本类，见 DisplayConfigLoader#validator()（D14）。
+    //
+    // 移走的原因：这条哨兵曾经在本类里自备一份「scoreboard / tab 的已知子键」清单，与
+    // DisplayConfigLoader 的解析分支各自演化，于是 refresh-ticks / header-footer-mode /
+    // player-name.* 这些加载器零 warning 接受的写法全被判成「bare header (truncated file?)」
+    // 并隔离。判定「这份文件像不像展示配置」所依据的知识就是解析器本身，把两者放在同一个
+    // 文件里，是唯一能让它们不再漂移的做法。
 
     /**
      * {@code messages.yml} 的哨兵：{@code en} 或 {@code zh} <b>至少一个</b>是段且 ≥50 个键。
      *
      * <p>不要求两者都在——服主可能只保留一种语言。实测出厂文件 en/zh 各 1012 个键，50 极宽松。</p>
+     *
+     * <p><b>为什么不跟着 D14 一起放宽到 fatal-only</b>：键数不足的后果与竞技场/展示配置不同——
+     * 缺的键由 {@code LanguageManager} 用 JAR 默认值补齐，玩家看到的仍是完整文案，不会出现
+     * 空白界面。所以这里只 WARNING 就够；真正的 fatal 只留给「没有 YAML 文档」。</p>
      */
-    public static Function<YamlConfiguration, String> messagesValidator() {
+    public static Function<YamlConfiguration, Verdict> messagesValidator() {
         return yaml -> {
+            if (hasNoDocument(yaml)) {
+                return Verdict.fatal("the file contains no YAML document (only comments or an empty map)");
+            }
             for (String locale : List.of("en", "zh")) {
                 ConfigurationSection section = yaml.getConfigurationSection(locale);
                 if (section != null && section.getKeys(true).size() >= MESSAGES_MIN_KEYS) {
                     return null;
                 }
             }
-            return "neither 'en' nor 'zh' has at least " + MESSAGES_MIN_KEYS + " keys";
+            return Verdict.warning("neither 'en' nor 'zh' has at least " + MESSAGES_MIN_KEYS
+                    + " keys; the JAR defaults will be served for missing keys");
         };
     }
 
@@ -450,19 +626,34 @@ public final class YamlFiles {
     private static final int MESSAGES_MIN_KEYS = 50;
 
     /**
-     * 「一个竞技场段的键集合若只被这些键覆盖，可能是截断写产物」——出厂模板的竞技场段永远有更多键，
-     * 且 {@code ArenaManager.clearDeploymentData} 只删部署期键、保留 world/enabled/display-name。
+     * 「一个竞技场段的键集合若只被这些键覆盖，它<b>可能</b>是截断写产物」——出厂模板的竞技场段永远
+     * 有更多键，且 {@code ArenaManager.clearDeploymentData} 只删部署期键、保留 world/enabled/display-name。
      *
      * <p><b>这里只是「必要不充分」条件</b>（fix-round1 monsters-config-dc-003）：光凭键集合不足以定罪，
      * 因为删掉 {@code core} 后的最小竞技场段正是加载器认可的「尚未部署」形态
-     * （{@code ArenaManager.validationFailure}：{@code core == null} 合法）。要判截断，
-     * 还必须命中 {@code arenasValidator} ⑤ 的附加信号（空段，或文件仍带着姊妹段/前面的竞技场）。
-     * 详见 {@link #arenasValidator()} 的注释。</p>
+     * （{@code ArenaManager.validationFailure}：{@code core == null} 合法）。</p>
+     *
+     * <p><b>CF9 之后它连「附加信号」都不再触发隔离</b>：白名单命中只用于拼一句更具体的 WARNING
+     * 文案（空段 / 富段之后的薄段），文件一律照用照写。理由见 {@link #arenasValidator()} ⑤：
+     * 「截断只砍文件尾部」只对插件写入成立，对人工编辑的文件不成立——而后者才是这条哨兵的
+     * 主要输入。</p>
      */
     private static final Set<String> ARENA_TRUNCATION_ALLOWED_KEYS = Set.of("world");
 
-    /** 与 {@code ConfigManager.KNOWN_TOP_LEVEL_KEYS} 同步（该字段为 private，此处镜像）。 */
-    private static final Set<String> GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS = Set.of(
+    /**
+     * {@code game-settings.yml} 顶层已知键集合，<b>唯一一份</b>（L66）。
+     *
+     * <p>它同时服务两个用途：① {@link #gameSettingsValidator()} 判断「这份文件里到底有没有几个
+     * 我认识的字」；② {@code ConfigManager.warnUnknownTopLevelKeys()} 点名拼错的顶层键。</p>
+     *
+     * <p><b>L66：为什么必须收敛成一份。</b>此前本类与 {@code ConfigManager} 各持一份手工镜像，
+     * 两处 javadoc 都写着「改动时两处必须同步」——而两份用途不同的清单里，只有一份驱动告警，
+     * 另一份驱动（当时的）隔离判据。给 {@code game-settings.yml} 新增一个顶层段时漏改后者，
+     * 合法的新段会被「没见过」并在旧实现下把整份文件判可疑。现在只有这一个
+     * {@code public static final} 常量，{@code ConfigManager} 直接引用它，
+     * {@code SpawnSpreadMergeWhitelistTest} 的相等性测试也就退化成「两边是同一个对象」。</p>
+     */
+    public static final Set<String> GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS = Set.of(
             "world-name", "core", "min-players", "max-players", "victory-waves",
             "wave-interval-seconds", "wave-timeout-seconds", "defeat-countdown-seconds",
             "villager-health", "rejoin-timeout-seconds", "empty-arena-end-seconds", "map-restore", "scoreboard",

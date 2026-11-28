@@ -97,13 +97,15 @@ public class ConfigManager {
      */
     private boolean loadTimeNormalizationPending;
 
-    /** game-settings.yml 顶层已知键集合（P2-36：用于拼写错误汇总警告）。 */
-    private static final Set<String> KNOWN_TOP_LEVEL_KEYS = Set.of(
-            "world-name", "core", "min-players", "max-players", "victory-waves",
-            "wave-interval-seconds", "wave-timeout-seconds", "defeat-countdown-seconds",
-            "villager-health", "rejoin-timeout-seconds", "empty-arena-end-seconds", "map-restore", "scoreboard",
-            "hammer", "fireball", "shop", "starter-kit", "nodes", "spawning",
-            "monsters", "waves");
+    /**
+     * game-settings.yml 顶层已知键集合（P2-36：用于拼写错误汇总警告）。
+     *
+     * <p><b>L66：不再自己维护一份。</b>这里曾经是第二份手工镜像，javadoc 写着「改动时两处必须同步」；
+     * 而两处用途不同（{@code YamlFiles} 那份驱动语义哨兵，本字段驱动拼写告警），漏改一份的后果
+     * 是「合法新段被当成拼写错误」或「真拼错的键不告警」。现在只有 {@link YamlFiles} 里那一份，
+     * 本字段只是它的别名——新增顶层段时只有一处要改。</p>
+     */
+    private static final Set<String> KNOWN_TOP_LEVEL_KEYS = YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS;
 
     /**
      * monsters-config.yml 里「会被写回、但本文件不读取」的键（monsters-config-dc-002）。
@@ -129,7 +131,7 @@ public class ConfigManager {
         this.displayFile = new File(plugin.getDataFolder(), "display.yml");
         this.settingsGate = new YamlFileGate(settingsFile, YamlFiles.gameSettingsValidator(), plugin.getLogger());
         this.monstersGate = new YamlFileGate(monstersConfigFile, YamlFiles.monstersConfigValidator(), plugin.getLogger());
-        this.displayGate = new YamlFileGate(displayFile, YamlFiles.displayValidator(), plugin.getLogger());
+        this.displayGate = new YamlFileGate(displayFile, DisplayConfigLoader.validator(), plugin.getLogger());
         // display.yml 兜底先就位：loadFromFile() 内可能因异常路径提前返回，渲染端任何时刻读到的
         // displayConfig 都必须非 null（侧边栏空白与「插件坏了」在玩家眼里不可区分）
         this.displayConfig = DisplayConfig.defaults();
@@ -148,10 +150,11 @@ public class ConfigManager {
             if (YamlFiles.isQuarantined(settingsFile, settingsGate)) {
                 settingsGate.lock();
                 plugin.getLogger().severe("game-settings.yml is missing but "
-                        + YamlFiles.corruptFile(settingsFile).getName() + " is present: the file was"
+                        + quarantineEvidence(settingsFile) + " is present: the file was"
                         + " quarantined. Refusing to rebuild it from the jar template (that would"
                         + " silently replace the admin's tuning with factory defaults)."
-                        + " Restore/repair the .corrupt file as game-settings.yml, then restart.");
+                        + " Copy that file back to game-settings.yml (repair it first if needed),"
+                        + " then run /hilltop reloadconfig or restart the server.");
                 settingsYaml = new YamlConfiguration();
                 return;
             }
@@ -176,10 +179,11 @@ public class ConfigManager {
             if (YamlFiles.isQuarantined(monstersConfigFile, monstersGate)) {
                 monstersGate.lock();
                 plugin.getLogger().severe("monsters-config.yml is missing but "
-                        + YamlFiles.corruptFile(monstersConfigFile).getName() + " is present: the file was"
+                        + quarantineEvidence(monstersConfigFile) + " is present: the file was"
                         + " quarantined. Refusing to rebuild it from the jar template (that would"
                         + " silently replace the admin's monster overrides with factory defaults)."
-                        + " Restore/repair the .corrupt file, then restart.");
+                        + " Copy that file back to monsters-config.yml (repair it first if needed),"
+                        + " then run /hilltop reloadconfig or restart the server.");
                 monstersConfigYaml = new YamlConfiguration();
                 return;
             }
@@ -209,10 +213,11 @@ public class ConfigManager {
             if (YamlFiles.isQuarantined(displayFile, displayGate)) {
                 displayGate.lock();
                 plugin.getLogger().severe("display.yml is missing but "
-                        + YamlFiles.corruptFile(displayFile).getName() + " is present: the file was"
+                        + quarantineEvidence(displayFile) + " is present: the file was"
                         + " quarantined. Refusing to rebuild it from the jar template (that would"
                         + " silently replace the admin's scoreboard/tab layout with factory defaults)."
-                        + " Restore/repair the .corrupt file, then restart."
+                        + " Copy that file back to display.yml (repair it first if needed),"
+                        + " then run /hilltop reloadconfig or restart the server."
                         + " Falling back to the built-in default layout for this run.");
                 displayYaml = new YamlConfiguration();
                 displayConfig = DisplayConfig.defaults();
@@ -233,6 +238,23 @@ public class ConfigManager {
 
     public GameConfig getActiveConfig() {
         return activeConfig;
+    }
+
+    /**
+     * 恢复提示里该点名的隔离产物文件名（CF11）。
+     *
+     * <p><b>旧文案为什么是错的：</b>三处提示都打印 {@code YamlFiles.corruptFile(file).getName()}，
+     * 即固定的 {@code <name>.corrupt}；而 {@code YamlFiles.quarantine} 在正常路径下<b>总是</b>写成
+     * {@code <name>.corrupt.<yyyyMMdd-HHmmss-SSS>}，固定名只在「同一毫秒隔离上千次」的兜底分支里
+     * 才出现。于是管理员按日志去数据目录找那个名字，什么也找不到——而唯一正确的补救动作
+     * （把带时间戳的那份复制回原名再重启）没有被说出口。</p>
+     *
+     * <p>找不到任何隔离产物时（管理员已经把现场挪走）退回前缀名，让日志至少还能说清
+     * 「这个文件曾经被隔离过」（那也正是 {@code isQuarantined} 此刻为真的原因——另一半信号是闸门锁）。</p>
+     */
+    private static String quarantineEvidence(File quarantined) {
+        File newest = YamlFiles.newestQuarantinedCopy(quarantined);
+        return newest != null ? newest.getName() : YamlFiles.corruptFile(quarantined).getName();
     }
 
     /**

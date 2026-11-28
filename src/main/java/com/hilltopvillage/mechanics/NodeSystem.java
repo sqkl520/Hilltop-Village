@@ -156,8 +156,9 @@ public class NodeSystem {
                     + " node(s) and refusing all writes to it this run");
             return;
         }
-        // 真的读到并校验通过 → 解除只读（与 YamlFileGate 的 OK 分支同口径）
-        if (loaded.status() == YamlFiles.Status.OK) {
+        // 真的读到并校验通过 → 解除只读（与 YamlFileGate 的解封判据同口径：
+        // readFromDisk() 覆盖 OK 与 OK_WITH_WARNING，两者都是「读到且可用」）
+        if (loaded.readFromDisk()) {
             NODES_READ_ONLY.remove(nodesFile.getAbsolutePath());
         }
         YamlConfiguration config = loaded.config();
@@ -460,7 +461,7 @@ public class NodeSystem {
             NODES_READ_ONLY.add(nodesFile.getAbsolutePath());
             return locations;
         }
-        if (loaded.status() == YamlFiles.Status.OK) {
+        if (loaded.readFromDisk()) {
             NODES_READ_ONLY.remove(nodesFile.getAbsolutePath());
         }
         YamlConfiguration config = loaded.config();
@@ -494,7 +495,7 @@ public class NodeSystem {
             NODES_READ_ONLY.add(nodesFile.getAbsolutePath());
             return 0;
         }
-        if (loaded.status() == YamlFiles.Status.OK) {
+        if (loaded.readFromDisk()) {
             NODES_READ_ONLY.remove(nodesFile.getAbsolutePath());
         }
         YamlConfiguration config = loaded.config();
@@ -541,7 +542,7 @@ public class NodeSystem {
             NODES_READ_ONLY.add(nodesFile.getAbsolutePath());
             return false;
         }
-        if (loaded.status() == YamlFiles.Status.OK) {
+        if (loaded.readFromDisk()) {
             NODES_READ_ONLY.remove(nodesFile.getAbsolutePath());
         }
         YamlConfiguration config = loaded.config();
@@ -606,7 +607,7 @@ public class NodeSystem {
             NODES_READ_ONLY.add(nodesFile.getAbsolutePath());
             return false;
         }
-        if (loaded.status() == YamlFiles.Status.OK) {
+        if (loaded.readFromDisk()) {
             NODES_READ_ONLY.remove(nodesFile.getAbsolutePath());
         }
         YamlConfiguration config = loaded.config();

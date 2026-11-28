@@ -30,8 +30,8 @@ import com.hilltopvillage.testsupport.MockBukkitTestBase;
  *
  * <p><b>夹具纪律</b>：手写文件必须发生在 {@code new ConfigManager(host)} <b>之前</b>
  * （{@code initSettingsFile()} 只在 {@code !exists} 时 {@code saveResource}）；
- * 且必须含 ≥3 个已知顶层键，否则 {@code YamlFiles} 的 {@code gameSettingsValidator} 判 SUSPECT 并隔离，
- * 整条载入走降级分支喵。</p>
+ * 且必须含 ≥3 个已知顶层键，否则 {@code YamlFiles} 的 {@code gameSettingsValidator} 只留一条
+ * WARNING（CF12 起不再隔离），但夹具会因此与「出厂模板」形态不同，整条载入走另一条分支喵。</p>
  */
 class DefaultWaveAlignmentTest extends MockBukkitTestBase {
 
@@ -41,7 +41,7 @@ class DefaultWaveAlignmentTest extends MockBukkitTestBase {
         return new File(host.getDataFolder(), "game-settings.yml");
     }
 
-    /** 4 个已知顶层键 ⇒ 过 {@code gameSettingsValidator} 的 ≥3 门槛。 */
+    /** 4 个已知顶层键 ⇒ 不触发 gameSettingsValidator 的「稀疏文件」告警。 */
     private static String minimalSettings() {
         return "world-name: world\n"
                 + "min-players: 2\n"

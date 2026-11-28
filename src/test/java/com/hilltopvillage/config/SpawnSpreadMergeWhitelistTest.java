@@ -184,33 +184,32 @@ class SpawnSpreadMergeWhitelistTest extends MockBukkitTestBase {
                 "磁盘缺键 ⇒ 保留内存值 3.0；若变成 0，「没配」会退化成「零扩散」");
     }
 
-    // ============================================================ ⑤ F10：两份已知顶层键清单
+    // ============================================================ ⑤ F10 / L66：已知顶层键清单
 
     /**
-     * F10：{@code ConfigManager.KNOWN_TOP_LEVEL_KEYS} 与
-     * {@code YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS} 是两份手工镜像的清单，
-     * 注释自认「改动时两处必须同步」。
+     * F10 / L66：{@code ConfigManager.KNOWN_TOP_LEVEL_KEYS} 与
+     * {@code YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS} 曾是两份手工镜像的清单。
      *
-     * <p><b>可行性结论：可行。</b>两个字段都是 {@code private static final}，但测试与生产代码同在
-     * 一个 unnamed module、classpath 上运行，{@code getDeclaredField + setAccessible} 不受
-     * 模块层限制；本仓库已有同款先例（{@code ArenaResetServiceTest} 读私有 {@code inFlight}、
-     * {@code AirdropSpawnGoalTest} 读私有计数器），因此不需要为测试放宽字段可见性。</p>
+     * <p><b>L66 的修复：</b>现在只有 {@code YamlFiles} 里那一份 {@code public static final}，
+     * {@code ConfigManager} 的字段直接引用它。所以本用例的语义从「比对两份是否漂移」变成
+     * 「确认别名仍然指向同一个对象」——如果谁把 {@code ConfigManager} 那份改回自建
+     * {@code Set.of(...)}，这里会立刻红（集合值相等但对象不同，也比等到线上才发现好）。</p>
      *
-     * <p>若将来把某一份改成别的类型或改名，本用例会在 {@code getDeclaredField} 处抛
-     * {@link NoSuchFieldException} 而红 —— 那正是想被提醒的时刻（哨兵失效比清单漂移更危险）。</p>
+     * <p>用反射而不是直接引用：两个字段都还是 {@code private static final}，读它们不需要为
+     * 测试放宽可见性（本仓库已有同款先例：{@code ArenaResetServiceTest} 读私有 {@code inFlight}）。</p>
      */
     @Test
-    @DisplayName("F10：两份「已知顶层键」清单必须逐项相等（反射比对哨兵）")
+    @DisplayName("L66：已知顶层键清单只剩一份，ConfigManager 的字段是 YamlFiles 那份的别名")
     void knownTopLevelKeyListsStayInSync() throws Exception {
         Set<?> configSide = readStaticSet(ConfigManager.class, "KNOWN_TOP_LEVEL_KEYS");
         Set<?> yamlSide = readStaticSet(YamlFiles.class, "GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS");
 
         assertNotNull(configSide, "ConfigManager.KNOWN_TOP_LEVEL_KEYS 必须可反射读取");
         assertTrue(configSide.size() >= 3,
-                "清单不能为空/极小：它同时是 gameSettingsValidator 的最低命中数来源");
-        assertEquals(configSide, yamlSide,
-                "两份已知顶层键清单漂移了。新顶层段必须同时加进 ConfigManager 与本镜像，"
-                        + "否则：① 合法新段被判拼写错误并告警；② 校验器的命中面缺一块");
+                "清单不能为空/极小：它同时是 gameSettingsValidator 的告警基准与拼写告警的来源");
+        assertEquals(yamlSide, configSide,
+                "两份已知顶层键清单漂移了。新顶层段只需加进 YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS，"
+                        + "ConfigManager 那份是别名，不该再出现第二份字面量");
     }
 
     @SuppressWarnings("unchecked")

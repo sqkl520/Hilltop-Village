@@ -7,9 +7,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
+
+import com.hilltopvillage.util.YamlFiles;
 
 /**
  * {@code display.yml} → {@link DisplayConfig} 的纯函数加载器。
@@ -85,6 +88,103 @@ public final class DisplayConfigLoader {
     public static final int MAX_TAB_REFRESH_TICKS = 200;
     /** {@code frame-ticks} 缺省值。 */
     public static final int DEFAULT_FRAME_TICKS = 10;
+
+    /**
+     * {@link #parseBoard} 会读取的<b>全部</b> {@code scoreboard} 子键。
+     *
+     * <p><b>为什么这份清单必须在这里而不是在别处</b>（D14）：语义哨兵曾经在
+     * {@code YamlFiles} 里自备一份 {@code Set.of("enabled", "lines", "title")}，用来判断
+     * 「这一段的子键是不是一个都不认识 ⇒ 只剩段头 ⇒ 文件被截断」。它与本类独立演化，
+     * 于是 {@code scoreboard: {refresh-ticks: 5}}（本类解析零 warning 的合法最小文件）
+     * 被子键清单判成 bare header、整份 display.yml 改名隔离，重启后还拒绝从模板重建。
+     * 把清单放在解析函数隔壁，改解析就必须看见它。</p>
+     */
+    public static final Set<String> BOARD_KEYS = ordered(
+            "enabled", "title", "refresh-ticks", "lines");
+
+    /**
+     * {@link #parseTab} 会读取的<b>全部</b> {@code tab} 子键（含 {@code player-name.*} 的父键）。
+     *
+     * <p>与 {@link #BOARD_KEYS} 同理（D14）：旧清单漏了 {@code refresh-ticks} /
+     * {@code header-footer-mode} / {@code player-name}，这三种写法在出厂模板的注释里
+     * 明确推荐，却会被判成截断并隔离。</p>
+     */
+    public static final Set<String> TAB_KEYS = ordered(
+            "enabled", "refresh-ticks", "header-footer-mode", "contexts",
+            "header", "footer", "player-name");
+
+    /**
+     * {@code display.yml} 的语义哨兵。
+     *
+     * <p><b>为什么它住在加载器里</b>（D14）：这条哨兵唯一的职责是「判断这份文件像不像本类能吃的东西」，
+     * 而「本类能吃的东西」的定义就在下面的 {@code parseXxx} 里。放在别处就必然要有第二份定义，
+     * 两份定义迟早漂移——已经漂移过一次，代价是整份 display.yml 被改名隔离。</p>
+     *
+     * <p><b>判级纪律</b>（CF9 / CF12 / D14 的共同结论）：隔离是 {@code Files.move} + 锁只读 +
+     * 拒绝从模板重建，不可逆，所以只留给「根本不可能是配置」的形状——两段都没有、或者段在但
+     * 一个键都没有（截断在第一个子键之前）。「只有一个标量键」「只有 tab 段」都是合法的稀疏配置，
+     * 只打 WARNING 并照常使用。</p>
+     *
+     * @return {@code null} = 没问题；否则带严重度的说明
+     */
+    public static Function<YamlConfiguration, YamlFiles.Verdict> validator() {
+        return yaml -> {
+            ConfigurationSection board = yaml.getConfigurationSection("scoreboard");
+            ConfigurationSection tab = yaml.getConfigurationSection("tab");
+            // ① 两段都没有：本类会整份回退到内置默认布局。这不是「可疑」，而是「这份文件
+            //    对展示配置毫无贡献」——但顶层可能还放着别的键，隔离它们没有意义，故只告警。
+            if (board == null && tab == null) {
+                return YamlFiles.Verdict.warning(
+                        "neither 'scoreboard' nor 'tab' section is present;"
+                                + " the built-in default layout will be used");
+            }
+            // ② 段还在但一个子键都没有 = 只剩段头，截断最典型的产物之一。
+            //
+            //    注意：真正「只剩段头」的 `scoreboard:`（后面一个子键都没有）在 snakeyaml 里
+            //    值是 null，YamlConfiguration 会把该键整个丢弃，于是走的是 ① 而不是这里。
+            //    本分支覆盖的是另一种形态：段对象存在（例如 `scoreboard: {}`），子键为空。
+            //    `scoreboard: {}` 也可能是管理员刻意「全部走默认值」的写法——所以仍然只告警。
+            if (board != null && board.getKeys(false).isEmpty()) {
+                return YamlFiles.Verdict.warning(
+                        "the 'scoreboard' section declares no keys; the built-in defaults will be used");
+            }
+            if (tab != null && tab.getKeys(false).isEmpty()) {
+                return YamlFiles.Verdict.warning(
+                        "the 'tab' section declares no keys; the built-in defaults will be used");
+            }
+            // ③ 子键名单只用于「拼错的键」告警（D14 的反向表驱动：名单就是本类真正读取的那份）。
+            //    未知键不影响加载（本类忽略它们），所以只 WARNING，绝不隔离。
+            String unknownBoardKeys = unknownKeys(board, BOARD_KEYS);
+            if (unknownBoardKeys != null) {
+                return YamlFiles.Verdict.warning(
+                        "unrecognized scoreboard key(s) " + unknownBoardKeys
+                                + " (they are ignored; the keys this build reads are " + BOARD_KEYS + ")");
+            }
+            String unknownTabKeys = unknownKeys(tab, TAB_KEYS);
+            if (unknownTabKeys != null) {
+                return YamlFiles.Verdict.warning(
+                        "unrecognized tab key(s) " + unknownTabKeys
+                                + " (they are ignored; the keys this build reads are " + TAB_KEYS + ")");
+            }
+            // ④ lines 若存在必须是列表。这条不进隔离：本类对它已经有行级 fail-soft
+            //    （warning + 回退默认布局），哨兵没有理由比它更狠。
+            if (board != null && board.contains("lines") && !board.isList("lines")) {
+                return YamlFiles.Verdict.warning(
+                        "scoreboard.lines must be a list; the built-in default layout will be used");
+            }
+            return null;
+        };
+    }
+
+    /** 段里出现的、加载器不认识的子键；没有时返回 {@code null}（供 {@link #validator()} 拼文案）。 */
+    private static String unknownKeys(ConfigurationSection section, Set<String> known) {
+        if (section == null) return null;
+        List<String> unknown = new ArrayList<>();
+        for (String key : section.getKeys(false)) {
+            if (!known.contains(key)) unknown.add(key);
+        }
+        return unknown.isEmpty() ? null : unknown.toString();
+    }
 
     /**
      * 加载结果。

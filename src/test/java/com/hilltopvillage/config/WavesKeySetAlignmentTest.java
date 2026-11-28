@@ -50,10 +50,10 @@ class WavesKeySetAlignmentTest extends MockBukkitTestBase {
     }
 
     /**
-     * 最小但能过 {@code gameSettingsValidator}（要求 ≥3 个已知顶层键）的配置。
+     * 最小但零点名的配置（4 个已知顶层键）。
      *
-     * <p>不满 3 个已知键时文件会被判 SUSPECT 并隔离成 {@code *.corrupt}，
-     * {@code loadFromFile()} 走 early return —— 测试会红（或绿）在一个与主题无关的分支上喵。</p>
+     * <p>已知键不足 3 个时 {@code gameSettingsValidator} 只留一条「稀疏覆盖文件」WARNING
+     * （CF12 起不再隔离），但夹具形态会偏离出厂模板、让用例绿/红在一个与主题无关的分支上喵。</p>
      */
     private static String minimalSettings() {
         return "world-name: world\n"

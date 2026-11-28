@@ -28,7 +28,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 public final class YamlFileGate {
 
     private final File file;
-    private final Function<YamlConfiguration, String> validator;
+    private final Function<YamlConfiguration, YamlFiles.Verdict> validator;
     private final Logger logger;
 
     /** 本进程内是否已锁定为只读。volatile：读盘在主线程，写盘可能来自异步路径。 */
@@ -42,7 +42,7 @@ public final class YamlFileGate {
      * @param validator 语义哨兵（见 {@link YamlFiles} 的各 {@code xxxValidator()}）；null = 不做语义校验
      * @param logger    日志出口
      */
-    public YamlFileGate(File file, Function<YamlConfiguration, String> validator, Logger logger) {
+    public YamlFileGate(File file, Function<YamlConfiguration, YamlFiles.Verdict> validator, Logger logger) {
         this.file = file;
         this.validator = validator;
         this.logger = logger;
@@ -53,8 +53,10 @@ public final class YamlFileGate {
         YamlFiles.Loaded loaded = YamlFiles.load(file, validator, logger);
         if (!loaded.usable()) {
             readOnly = true;
-        } else if (loaded.status() == YamlFiles.Status.OK) {
-            // 真的读到并校验通过 → 解除锁定（管理员修好文件后的 reload 路径）
+        } else if (loaded.readFromDisk()) {
+            // 真的读到并校验通过 → 解除锁定（管理员修好文件后的 reload 路径）。
+            // 判据是 readFromDisk() 而不是 status == OK：OK_WITH_WARNING 也是「读到且可用」，
+            // 若写成枚举 OK，将来新增任何「可用但带告警」的状态都会静默失去解封能力。
             readOnly = false;
         }
         // ABSENT 且此前已锁定 → 保持锁定，见类注释「为什么文件不存在不能解除锁定」

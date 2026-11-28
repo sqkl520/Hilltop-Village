@@ -52,9 +52,10 @@ class ConfigManagerTest extends MockBukkitTestBase {
      * 但下面几条用例要在<b>构造之前</b>改文件，所以必须自己先放一份出来）。
      *
      * <p>踩过的坑：直接 {@code TestPaths.read(settingsFile(host))} 得到空串 —— 因为此时
-     * {@code saveResource()} 还没跑过。空串写回去会让文件只剩我补的那一个键，
-     * {@code gameSettingsValidator}（要求 ≥3 个已知顶层键）判 SUSPECT → 整份文件被隔离 →
-     * 被测的加载路径整个没跑到，测试却"绿"在一个无意义的分支上。
+     * {@code saveResource()} 还没跑过。空串写回去会让文件只剩我补的那一个键 ——
+     * 那是可用的稀疏文件（CF12 之后只留一条 WARNING，不再判可疑），但它与本文件其他用例
+     * 假设的「出厂模板」形态完全不同，被测的加载路径可能整段没跑到，测试却"绿"在一个
+     * 无意义的分支上。
      */
     private static void ensureShippedSettings(BareHost host) {
         File file = settingsFile(host);
@@ -448,7 +449,7 @@ class ConfigManagerTest extends MockBukkitTestBase {
 
     // ---------------------------------------------------------------- 工具
 
-    /** 最小但能过 {@code gameSettingsValidator}（≥3 个已知顶层键）的配置。 */
+    /** 4 个已知顶层键：超过 CF12 的稀疏告警阈值，夹具完全无告警。 */
     private static String minimalSettings() {
         return "world-name: world\n"
                 + "min-players: 2\n"

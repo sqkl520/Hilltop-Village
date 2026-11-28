@@ -39,7 +39,7 @@ class MonstersConfigUnsupportedSectionWarningTest extends MockBukkitTestBase {
         return new File(host.getDataFolder(), "monsters-config.yml");
     }
 
-    /** 最小但能过 {@code gameSettingsValidator}（≥3 个已知顶层键）的配置。 */
+    /** 最小但零点名的配置（4 个已知顶层键）。 */
     private static String minimalSettings() {
         return "world-name: world\n"
                 + "min-players: 2\n"

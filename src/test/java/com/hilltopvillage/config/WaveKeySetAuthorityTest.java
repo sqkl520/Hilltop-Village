@@ -49,12 +49,12 @@ class WaveKeySetAuthorityTest extends MockBukkitTestBase {
     }
 
     /**
-     * 最小但能过 {@code gameSettingsValidator}（要求 ≥3 个**已知**顶层键，{@code YamlFiles:252-262}）的配置。
+     * 最小但零点名的配置（4 个已知顶层键）。
      *
      * <p>4 个键（world-name / min-players / max-players / victory-waves）都在
-     * {@code GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS} 里，命中 4 ≥ 3 喵。
-     * 不满 3 个时文件会被判 SUSPECT 并隔离成 {@code *.corrupt}，{@code loadFromFile()} 走
-     * early return —— 测试会在一个与主题无关的分支上红/绿，诊断价值归零喵。</p>
+     * {@code GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS} 里，因此不触发 CF12 的「稀疏覆盖文件」告警。
+     * 键更少时文件仍然<b>可用</b>（CF12 起只 WARNING 不隔离），但夹具会偏离出厂形态，
+     * 让用例在一个与主题无关的分支上红/绿，诊断价值归零喵。</p>
      */
     private static String minimalSettings() {
         return "world-name: world\n"
@@ -261,9 +261,9 @@ class WaveKeySetAuthorityTest extends MockBukkitTestBase {
         // 前置条件：证明文件真的被当作可用配置读进来了。若这里红，说明夹具本身没通过哨兵，
         // 后面的断言就绿/红在一个与主题无关的分支上喵。
         assertFalse(config.getSettingsGate().isReadOnly(),
-                "前置条件：4 个已知顶层键的文件必须被判可用（只读则说明夹具没过 gameSettingsValidator）");
+                "前置条件：4 个已知顶层键的文件必须被判可用（只读则说明夹具连可用都算不上）");
         assertTrue(settingsFile(host).exists(),
-                "前置条件：可用的文件不得被隔离（0 字节/校验失败才隔离）");
+                "前置条件：可用的文件不得被隔离（只有 0 字节 / 解析失败 / 致命形状才隔离）");
 
         Map<Integer, GameConfig.WaveConfig> waves = config.getActiveConfig().getWaves();
 

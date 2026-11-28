@@ -1,5 +1,6 @@
 package com.hilltopvillage.util;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.hilltopvillage.config.DisplayConfigLoader;
 
 /**
  * {@link YamlFiles} 的行为测试。
@@ -234,163 +237,163 @@ class YamlFilesTest {
     }
 
     // ---------------------------------------------------------------- 语义哨兵单测
+    //
+    // 判级纪律（CF9 / CF12 / D14）：哨兵现在返回 YamlFiles.Verdict，三态——
+    //   null            = 没问题
+    //   warning(...)    = 合法但非典型：文件照用照写，只 WARNING
+    //   fatal(...)      = 根本不可能是配置：隔离
+    // 下面每条断言都刻意写清「为什么这一档而不是那一档」，因为把 warning 写成 fatal
+    // 就是本波要修的那个缺陷本身。
 
     @Test
-    @DisplayName("arenas 哨兵：缺 arenas 段 / 空 arenas + lobby / schema-version 非法 都判可疑")
-    void arenasSentinelRejectsTruncations() {
-        assertSuspect(YamlFiles.arenasValidator(), "schema-version: 2\n", "缺 arenas 段");
-        assertSuspect(YamlFiles.arenasValidator(),
-                "default-arena: arena1\nlobby:\n  world: lobby\narenas: {}\n", "arenas 空 + lobby 并存");
-        assertSuspect(YamlFiles.arenasValidator(), "schema-version: 0\n" + REALISTIC_ARENA,
-                "schema-version 存在但 < 1");
-        assertSuspect(YamlFiles.arenasValidator(), "arenas: []\n", "arenas 不是段");
-        // 放行：旧文件没有 schema-version，但竞技场段形态正常
+    @DisplayName("arenas 哨兵：只有「没有 arenas 段」才是 fatal；空 arenas / 坏 schema-version 只告警")
+    void arenasSentinelFatalsOnlyWhenItCannotBeArenasConfig() {
+        assertFatal(YamlFiles.arenasValidator(), "schema-version: 2\n", "顶层有内容却没有 arenas 段");
+        assertFatal(YamlFiles.arenasValidator(), "arenas: []\n", "arenas 不是段");
+        assertFatal(YamlFiles.arenasValidator(), "# 只有注释\n", "没有 YAML 文档");
+
+        // CF9：这两种曾是 fatal（整份文件改名 + 拒绝从模板重建），现在只告警。
+        assertWarning(YamlFiles.arenasValidator(),
+                "default-arena: arena1\nlobby:\n  world: lobby\narenas: {}\n",
+                "0 个竞技场是合法状态，不是截断证据");
+        assertWarning(YamlFiles.arenasValidator(), "schema-version: 0\n" + REALISTIC_ARENA,
+                "坏 schema-version 由 ArenaManager 读路径兜底，不该没收整份文件");
+
         assertOk(YamlFiles.arenasValidator(), REALISTIC_ARENA);
+        // 旧文件没有 schema-version 也放行
+        assertOk(YamlFiles.arenasValidator(),
+                "arenas:\n  arena1:\n    display-name: x\n    enabled: true\n    world: w\n");
     }
 
     @Test
-    @DisplayName("arenas 哨兵②b：真截断形态 → SUSPECT 并隔离；裸 {world} 最小竞技场放行（dc-003）")
-    void arenasSentinelRejectsSpecReproSample(@TempDir Path dir) throws IOException {
-        // --- 保留的真截断形态 1：空竞技场段（一个键都没有，砍在段头之后）---
-        // 实测 `arena1: {}` 解析出 getKeys(false) == []，段对象仍存在 → 命中薄段分支。
+    @DisplayName("★ CF9：富竞技场后面跟一个只写 world 的竞技场 → 可用 + WARNING，绝不隔离")
+    void thinArenaAfterRichArenaIsWarnedNotQuarantined(@TempDir Path dir) throws IOException {
+        // 缺陷原貌：admin 按仓库自带文档加第二个 arena（`arena2: {world: hilltop_arena2}`，
+        // loader 在 validationFailure 里明说「core 缺失 = 未部署」是合法的），
+        // arenasValidator 报 "looks like a truncated write"，Files.move 把整份 arenas.yml
+        // 改名成 .corrupt → 0 arena 可用 + 进程拒写 + 拒绝从模板重建，恢复必须改文件结构才能出环。
+        String body = "arenas:\n"
+                + "  arena1:\n    display-name: x\n    enabled: true\n    world: w1\n"
+                + "  arena2:\n    world: w2\n";
         File file = dir.resolve("arenas.yml").toFile();
-        String emptySection = "arenas:\n  arena1: {}\n";
-        Files.writeString(file.toPath(), emptySection, StandardCharsets.UTF_8);
+        Files.writeString(file.toPath(), body, StandardCharsets.UTF_8);
 
         YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.arenasValidator(), LOG);
 
-        assertEquals(YamlFiles.Status.SUSPECT, loaded.status(),
-                "空竞技场段必须判 SUSPECT：" + loaded.detail());
-        assertFalse(loaded.usable());
-        assertFalse(file.exists(), "必须被隔离");
-        assertFalse(quarantineFiles(dir, "arenas.yml").isEmpty());
-        assertEquals(emptySection,
-                Files.readString(singleQuarantine(dir, "arenas.yml"), StandardCharsets.UTF_8),
-                ".corrupt 应保留原始字节");
-
-        assertSuspect(YamlFiles.arenasValidator(), "arenas:\n  arena1: {}\n",
-                "竞技场段一个键都没有也是截断形态");
-
-        // --- 保留的真截断形态 2：薄段跟在【饱满】竞技场之后（截断只砍文件尾部）---
-        assertSuspect(YamlFiles.arenasValidator(),
-                "arenas:\n"
-                        + "  arena1:\n    display-name: x\n    enabled: true\n    world: w1\n"
-                        + "  arena2:\n    world: w2\n",
-                "前面已有饱满竞技场，尾部薄段 = 截断特征");
+        assertEquals(YamlFiles.Status.OK_WITH_WARNING, loaded.status(), "应在告警档：" + loaded.detail());
+        assertTrue(loaded.usable(), "★ 告警档必须 usable —— 否则只是从「被隔离」变成「读不到也不能用」");
+        assertNotNull(loaded.config());
+        assertTrue(file.exists(), "★ 合法文件绝不能被改名");
+        assertTrue(quarantineFiles(dir, "arenas.yml").isEmpty(), "不应产生 .corrupt");
+        assertEquals("w2", loaded.config().getString("arenas.arena2.world"), "配置内容必须原样可用");
     }
 
     @Test
-    @DisplayName("arenas 哨兵：单竞技场裸 {world}（core 未部署）→ 放行，不再隔离整份文件（dc-003）")
+    @DisplayName("arenas 哨兵：空竞技场段也降为告警（ArenaManager 会逐竞技场点名 skip）")
+    void emptyArenaSectionIsWarned(@TempDir Path dir) throws IOException {
+        // 实测 `arena1: {}` 解析出 getKeys(false) == []，段对象仍存在。
+        String body = "arenas:\n  arena1: {}\n";
+        File file = dir.resolve("arenas.yml").toFile();
+        Files.writeString(file.toPath(), body, StandardCharsets.UTF_8);
+
+        YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.arenasValidator(), LOG);
+
+        assertEquals(YamlFiles.Status.OK_WITH_WARNING, loaded.status(), loaded.detail());
+        assertTrue(loaded.usable());
+        assertTrue(file.exists());
+        assertEquals(body, Files.readString(file.toPath(), StandardCharsets.UTF_8), "文件字节不得变");
+    }
+
+    @Test
+    @DisplayName("arenas 哨兵：单竞技场裸 {world}（core 未部署）→ 无告警放行（dc-003）")
     void arenasSentinelAcceptsMinimalCorelessArena() {
-        // 回归用例：修复前这条断言为真 —— 整份 arenas.yml 被改名 .corrupt、registry 清空。
-        // 依据：ArenaManager.validationFailure「core 缺失是合法的（core == null 表示尚未部署）」，
-        // 且 readDefinition 对缺 game 段走 ArenaDefinition.Builder 字段初值。
         assertOk(YamlFiles.arenasValidator(), "arenas:\n  arena1:\n    world: hilltop_arena1\n",
                 "手写的最小竞技场段是加载器认可的「尚未部署」形态");
-
-        // 值被截断成 "are" 的形态同样放行：world 不是任一写入方最先写的键，
-        // 本层无法把「手写的短世界名」与「值被截断」区分开，硬判会重新误杀合法文件。
         assertOk(YamlFiles.arenasValidator(), "arenas:\n  arena1:\n    world: are\n",
-                "单竞技场裸 world 不再当截断证据");
-
-        // 多竞技场里每个都只有 world：没有「前面已饱满」的信号，同样放行
+                "单竞技场裸 world 不当截断证据");
         assertOk(YamlFiles.arenasValidator(),
                 "arenas:\n  arena1:\n    world: w1\n  arena2:\n    world: w2\n",
                 "两个薄段并列不构成尾部截断证据");
     }
 
     @Test
-    @DisplayName("arenas 哨兵：文件级隔离只发生在真截断形态上（dc-003 端到端）")
-    void minimalCorelessArenaIsNotQuarantined(@TempDir Path dir) throws IOException {
-        // 缺陷原文：这条形态会让整份文件被隔离、ArenaManager.load() 清空 registry、进程拒写。
-        File file = dir.resolve("arenas.yml").toFile();
-        String minimal = "arenas:\n  arena1:\n    world: hilltop_arena1\n";
-        Files.writeString(file.toPath(), minimal, StandardCharsets.UTF_8);
-
-        YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.arenasValidator(), LOG);
-
-        assertEquals(YamlFiles.Status.OK, loaded.status(), "不应判可疑：" + loaded.detail());
-        assertTrue(loaded.usable());
-        assertNotNull(loaded.config());
-        assertTrue(file.exists(), "合法文件必须留在原地");
-        assertTrue(quarantineFiles(dir, "arenas.yml").isEmpty(), "不应产生 .corrupt");
-        assertEquals("hilltop_arena1", loaded.config().getString("arenas.arena1.world"));
-    }
-
-    @Test
-    @DisplayName("arenas 哨兵②a：有子段但没有任何非空 world → 可疑")
+    @DisplayName("arenas 哨兵：没有任何非空 world → 告警但不隔离")
     void arenasSentinelRequiresAtLeastOneUsableWorld() {
-        assertSuspect(YamlFiles.arenasValidator(),
-                "arenas:\n  a:\n    enabled: true\n    display-name: x\n",
-                "world 缺失");
-        assertSuspect(YamlFiles.arenasValidator(),
-                "arenas:\n  a:\n    world: \"  \"\n    enabled: true\n",
-                "world 是空白串");
-        // 半配置竞技场（只有 enabled，无 world）+ 一个正常竞技场 → 放行（loader 会 skip 前者）
+        assertWarning(YamlFiles.arenasValidator(),
+                "arenas:\n  a:\n    enabled: true\n    display-name: x\n", "world 缺失");
+        assertWarning(YamlFiles.arenasValidator(),
+                "arenas:\n  a:\n    world: \"  \"\n    enabled: true\n", "world 是空白串");
+        // 半配置竞技场（只有 enabled，无 world）+ 一个正常竞技场 → 完全放行（loader 会 skip 前者）
         assertOk(YamlFiles.arenasValidator(),
                 "arenas:\n  stray:\n    enabled: false\n  arena1:\n    display-name: x\n"
                         + "    enabled: true\n    world: hilltop_arena1\n");
-        // clearDeploymentData 之后的最小合法形态（world/enabled/display-name 保留，部署键被删）→ 放行
         assertOk(YamlFiles.arenasValidator(),
                 "arenas:\n  arena1:\n    display-name: x\n    enabled: true\n    world: hilltop_arena1\n",
                 "刚被重置过的竞技场不能误判");
     }
 
     @Test
-    @DisplayName("nodes 哨兵：缺 nodes 键 / 不是列表 判可疑；空列表放行")
+    @DisplayName("nodes 哨兵：缺 nodes 键 / 不是列表仍是 fatal（放行会让节点账本静默清空）")
     void nodesSentinel() {
-        assertSuspect(YamlFiles.nodesValidator(), "other: 1\n");
-        assertSuspect(YamlFiles.nodesValidator(), "nodes:\n  a: 1\n");
+        assertFatal(YamlFiles.nodesValidator(), "other: 1\n");
+        assertFatal(YamlFiles.nodesValidator(), "nodes:\n  a: 1\n");
+        assertFatal(YamlFiles.nodesValidator(), "# 只有注释\n");
         assertOk(YamlFiles.nodesValidator(), "nodes: []\n");
         assertOk(YamlFiles.nodesValidator(), "nodes:\n  - world: w\n");
     }
 
     @Test
-    @DisplayName("game-settings 哨兵：少于 3 个已知顶层键判可疑（截断在开头）")
-    void gameSettingsSentinel() {
-        assertSuspect(YamlFiles.gameSettingsValidator(), "world-name: world\nmin-players: 2\n");
+    @DisplayName("★ CF12：只写 1~2 个键的覆盖文件是合法配置 → 可用 + WARNING")
+    void sparseGameSettingsOverrideIsWarnedNotQuarantined(@TempDir Path dir) throws IOException {
+        // 缺陷原貌：>=3 个已知顶层键才放行；而 loader 的契约是逐键 if (contains)、缺键 = 保持默认值，
+        // 所以 1~2 个键完全合法。旧实现把这种文件判 SUSPECT → 整份改名 → 拒绝从模板重建。
+        String body = "villager-health: 200.0\nmin-players: 2\n";
+        File file = dir.resolve("game-settings.yml").toFile();
+        Files.writeString(file.toPath(), body, StandardCharsets.UTF_8);
+
+        YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.gameSettingsValidator(), LOG);
+
+        assertEquals(YamlFiles.Status.OK_WITH_WARNING, loaded.status(), loaded.detail());
+        assertTrue(loaded.usable());
+        assertTrue(file.exists(), "★ 稀疏覆盖文件不得被改名");
+        assertEquals(200.0, loaded.config().getDouble("villager-health"), 1e-9);
+    }
+
+    @Test
+    @DisplayName("game-settings 哨兵：只有空文档才是 fatal")
+    void gameSettingsSentinelFatalsOnlyOnEmptyDocument() {
+        assertFatal(YamlFiles.gameSettingsValidator(), "# 只有注释\n");
+        assertWarning(YamlFiles.gameSettingsValidator(), "world-name: world\nmin-players: 2\n",
+                "2 个已知键仍然合法（缺键 = 默认值）");
+        assertWarning(YamlFiles.gameSettingsValidator(), "total-nonsense: 1\n",
+                "完全不认识的键也只是告警（拼写错误由 ConfigManager 点名）");
         assertOk(YamlFiles.gameSettingsValidator(),
                 "world-name: world\nmin-players: 2\nmax-players: 6\n");
     }
 
     @Test
-    @DisplayName("monsters 哨兵：空文件/未知键判可疑；缺 entity-type 但键可识别 → 放行（dc-004）")
+    @DisplayName("monsters 哨兵：空文档/无怪物段/段内全未知键仍是 fatal；缺 entity-type 放行（dc-004）")
     void monstersSentinel() {
-        // --- 仍然可疑：没有任何怪物段（截断在第一个段之前 / 文件只剩标量）---
-        assertSuspect(YamlFiles.monstersConfigValidator(), "schema: 1\n",
-                "顶层全是标量 = 没有怪物段");
-        assertSuspect(YamlFiles.monstersConfigValidator(), "# 只剩注释\n",
-                "空文档 = 解析后 0 个段");
-
-        // --- 仍然可疑：段里全是未知键（写到一半 / 键名写坏）---
-        assertSuspect(YamlFiles.monstersConfigValidator(), "beetle:\n  healht: 40\n",
+        assertFatal(YamlFiles.monstersConfigValidator(), "schema: 1\n", "顶层全是标量 = 没有怪物段");
+        assertFatal(YamlFiles.monstersConfigValidator(), "# 只剩注释\n", "空文档");
+        assertFatal(YamlFiles.monstersConfigValidator(), "beetle:\n  healht: 40\n",
                 "唯一子键是拼错的未知键");
 
-        // --- 回归用例：dc-004 的误杀形态。修复前这两条会判 SUSPECT 并隔离整份文件 ---
-        // entity-type 是「生效」清单里唯一没有 GUI 编辑器的键，只改装备的文件完全合法。
         assertOk(YamlFiles.monstersConfigValidator(), "beetle:\n  main-hand: IRON_SWORD\n",
                 "只写装备键（无 entity-type）是合法手写配置");
         assertOk(YamlFiles.monstersConfigValidator(),
-                "beetle:\n  base-damage: 4.0\n  helmet: IRON_HELMET\n",
-                "只写攻击与装备键也应放行");
-        // 出厂文件里「不生效」的键同样能证明这是正常的怪物段
-        assertOk(YamlFiles.monstersConfigValidator(), "beetle:\n  health: 40\n",
-                "health 在文件头的可编辑清单里，不应被当成垃圾");
-
-        // --- 放行：正常形态、多段、以及混合（一段未知键 + 一段可识别键）---
+                "beetle:\n  base-damage: 4.0\n  helmet: IRON_HELMET\n");
+        assertOk(YamlFiles.monstersConfigValidator(), "beetle:\n  health: 40\n");
         assertOk(YamlFiles.monstersConfigValidator(), "beetle:\n  entity-type: CAVE_SPIDER\n");
         assertOk(YamlFiles.monstersConfigValidator(),
-                "beetle:\n  entity-type: CAVE_SPIDER\nhunter:\n  main-hand: BOW\n",
-                "多段各自命中已知键");
+                "beetle:\n  entity-type: CAVE_SPIDER\nhunter:\n  main-hand: BOW\n");
     }
 
     @Test
     @DisplayName("monsters 哨兵：出厂 monsters-config.yml 仍通过，且隔离路径对空文档仍生效")
     void monstersSentinelKeepsRealTruncationDetection(@TempDir Path dir) throws IOException {
-        // 出厂文件（三段，全键）必须照旧通过 —— 证明放宽没有把正常文件也放倒
         assertFactoryOk(dir, "/monsters-config.yml", YamlFiles.monstersConfigValidator());
 
-        // 真实截断：0 字节文件走 load() 的 raw.isBlank() 分支，与哨兵无关但路径必须仍生效
         File empty = dir.resolve("monsters-config.yml").toFile();
         Files.write(empty.toPath(), new byte[0]);
         YamlFiles.Loaded loaded = YamlFiles.load(empty, YamlFiles.monstersConfigValidator(), LOG);
@@ -399,14 +402,211 @@ class YamlFilesTest {
     }
 
     @Test
-    @DisplayName("messages 哨兵：en/zh 至少一个 ≥50 键；只有一种语言也放行")
+    @DisplayName("messages 哨兵：键数不足只告警（JAR 默认值照常服务）；空文档才 fatal")
     void messagesSentinel() {
-        assertSuspect(YamlFiles.messagesValidator(), "en:\n  a: b\nzh:\n  c: d\n");
+        assertFatal(YamlFiles.messagesValidator(), "# 只有注释\n");
+        assertWarning(YamlFiles.messagesValidator(), "en:\n  a: b\nzh:\n  c: d\n",
+                "键少 = 大量回退到 JAR 默认值，但文件本身可用可写");
         StringBuilder onlyZh = new StringBuilder("zh:\n");
         for (int i = 0; i < 50; i++) {
             onlyZh.append("  k").append(i).append(": v\n");
         }
         assertOk(YamlFiles.messagesValidator(), onlyZh.toString(), "只有 zh 也应放行");
+    }
+
+    // ---------------------------------------------------------------- CF1 / CF2：读失败
+
+    @Test
+    @DisplayName("★ CF2：路径被目录占据（读失败）→ READ_FAILED，原文件不动、不隔离")
+    void readFailureIsReadFailedAndLeavesDiskAlone(@TempDir Path dir) throws IOException {
+        // 镜像 StatsManagerTest:381 的手法：目标路径若是个非空目录，Files.readString 必然抛 IOException。
+        // 缺陷原貌：读失败与解析失败共用同一个 catch → quarantine(PARSE_FAILED) → 健康文件被改名。
+        Path target = dir.resolve("game-settings.yml");
+        Files.createDirectories(target.resolve("child"));
+        File file = target.toFile();
+
+        YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.gameSettingsValidator(), LOG);
+
+        assertEquals(YamlFiles.Status.READ_FAILED, loaded.status(),
+                "★ 读失败必须与 PARSE_FAILED 可区分，否则 CF1 会绿着回归");
+        assertFalse(loaded.usable(), "读不到就不能用（调用方据此进只读降级）");
+        assertNull(loaded.config());
+        assertNotNull(loaded.detail());
+        assertTrue(target.toFile().isDirectory(), "★ 绝不能把读不到的东西改成 .corrupt");
+        assertTrue(quarantineFiles(dir, "game-settings.yml").isEmpty(), "读失败不得产生任何隔离产物");
+    }
+
+    @Test
+    @DisplayName("★ CF1：GBK 存盘的 UTF-8 文件 → READ_FAILED，提示写清「用 UTF-8 重存」，文件字节不变")
+    void malformedEncodingIsReadFailedAndNotQuarantined(@TempDir Path dir) throws IOException {
+        // 真实来源：game-settings.yml / messages.yml / display.yml 中文注释密集，
+        // 用 GBK/ANSI 编辑器存一次就会让 Files.readString(UTF_8) 抛 MalformedInputException。
+        // 字节是完好的（只是编码不对），隔离对这份文件毫无帮助——改名只会让管理员先去找文件。
+        String chinese = "world-name: 世界\n# 中文注释\nmin-players: 2\n";
+        byte[] gbk = chinese.getBytes(java.nio.charset.Charset.forName("GBK"));
+        File file = dir.resolve("game-settings.yml").toFile();
+        Files.write(file.toPath(), gbk);
+
+        YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.gameSettingsValidator(), LOG);
+
+        assertEquals(YamlFiles.Status.READ_FAILED, loaded.status(), String.valueOf(loaded.detail()));
+        assertFalse(loaded.usable());
+        assertTrue(loaded.detail().contains("UTF-8"),
+                "提示必须写明「请用 UTF-8 重存」，否则管理员只会看到一串解码异常：" + loaded.detail());
+        assertTrue(file.exists(), "★ 字节完好的文件绝不能被改名");
+        assertArrayEquals(gbk, Files.readAllBytes(file.toPath()), "原字节必须逐字节保留");
+        assertTrue(quarantineFiles(dir, "game-settings.yml").isEmpty());
+    }
+
+    @Test
+    @DisplayName("CF1 对照：真正的解析失败仍然隔离为 PARSE_FAILED（两条链没有合并回一条）")
+    void parseFailureStillQuarantines(@TempDir Path dir) throws IOException {
+        File file = dir.resolve("game-settings.yml").toFile();
+        Files.writeString(file.toPath(), "arenas:\n arena1:\n world: x\n   y: 2\n", StandardCharsets.UTF_8);
+
+        YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.gameSettingsValidator(), LOG);
+
+        assertEquals(YamlFiles.Status.PARSE_FAILED, loaded.status());
+        assertFalse(loaded.usable());
+        assertFalse(file.exists(), "解析失败要留现场（.corrupt）");
+        assertEquals(1, quarantineFiles(dir, "game-settings.yml").size());
+    }
+
+    // ---------------------------------------------------------------- CF11：恢复提示点名的文件名
+
+    @Test
+    @DisplayName("★ CF11：newestQuarantinedCopy 返回真实存在的最新那份（带时间戳），而不是固定名")
+    void newestQuarantinedCopyNamesTheFileThatActuallyExists(@TempDir Path dir) throws IOException {
+        File target = dir.resolve("game-settings.yml").toFile();
+        // 缺陷原貌：所有恢复提示都打印 <name>.corrupt，而 quarantine() 正常路径只产生
+        // <name>.corrupt.<yyyyMMdd-HHmmss-SSS> —— 提示里的名字在磁盘上根本不存在。
+        Path older = dir.resolve("game-settings.yml.corrupt.20260101-000000-000");
+        Path newer = dir.resolve("game-settings.yml.corrupt.20261129-101500-123");
+        Files.writeString(older, "old\n", StandardCharsets.UTF_8);
+        Files.writeString(newer, "new\n", StandardCharsets.UTF_8);
+
+        File newest = YamlFiles.newestQuarantinedCopy(target);
+
+        assertNotNull(newest);
+        assertEquals(newer.getFileName().toString(), newest.getName(),
+                "★ 必须点名真实存在且最新的那份，而不是 .corrupt 前缀");
+        assertTrue(newest.exists(), "返回的名字必须真的能在数据目录里找到");
+    }
+
+    @Test
+    @DisplayName("CF11：只有历史固定名时退回它；一份都没有时返回 null")
+    void newestQuarantinedCopyFallsBackToFixedName(@TempDir Path dir) throws IOException {
+        File target = dir.resolve("display.yml").toFile();
+        assertNull(YamlFiles.newestQuarantinedCopy(target), "没有任何隔离现场时返回 null（调用方退回前缀名）");
+
+        Files.writeString(dir.resolve("display.yml.corrupt"), "legacy\n", StandardCharsets.UTF_8);
+        File fixed = YamlFiles.newestQuarantinedCopy(target);
+        assertNotNull(fixed);
+        assertEquals("display.yml.corrupt", fixed.getName());
+    }
+
+    @Test
+    @DisplayName("CF11 端到端：隔离一次后 newestQuarantinedCopy 就是 quarantine() 真正写出的那个文件")
+    void newestQuarantinedCopyMatchesWhatQuarantineWrote(@TempDir Path dir) throws IOException {
+        File file = dir.resolve("arenas.yml").toFile();
+        Files.write(file.toPath(), new byte[0]);
+
+        YamlFiles.load(file, YamlFiles.arenasValidator(), LOG);
+
+        File evidence = YamlFiles.newestQuarantinedCopy(file);
+        assertNotNull(evidence, "隔离后必须能找到现场 —— 提示要打印的就是这个名字");
+        assertTrue(evidence.exists());
+        assertTrue(evidence.getName().startsWith("arenas.yml.corrupt."),
+                "真实落点带时间戳：" + evidence.getName());
+        assertEquals(0, Files.size(evidence.toPath()));
+    }
+
+    // ---------------------------------------------------------------- D17：display 哨兵 × 加载器
+
+    /**
+     * <b>D17 的表驱动核心</b>：{@code DisplayConfigLoader} 零 warning 接受的每一种最小
+     * {@code display.yml}，{@code DisplayConfigLoader.validator()} 都必须返回 {@code null}。
+     *
+     * <p>用例不是手写的，而是从加载器公开的 {@code BOARD_KEYS} / {@code TAB_KEYS} 生成——
+     * 这两份清单就是解析分支真正读取的键。于是「validator 拒绝 parser 接受的东西」在结构上
+     * 不可能再发生：新增一个板级键时，只要它进了清单，本用例自动把它纳进覆盖面。</p>
+     */
+    @Test
+    @DisplayName("★ D17：加载器零 warning 接受的每种最小形状，display 哨兵必须放行")
+    void everyShapeTheDisplayLoaderAcceptsIsAcceptedByItsValidator() {
+        List<String> shapes = new java.util.ArrayList<>();
+        // 每个 scoreboard 标量键单独成段（skip lines：它不是标量）
+        for (String key : DisplayConfigLoader.BOARD_KEYS) {
+            if (key.equals("lines")) continue;
+            String value = switch (key) {
+                case "enabled" -> "true";
+                case "title" -> "scoreboard.title";
+                case "refresh-ticks" -> "10";
+                default -> throw new AssertionError("新的 board 键需要在这里给出最小取值：" + key);
+            };
+            shapes.add("scoreboard:\n  " + key + ": " + value + "\n");
+        }
+        // tab 段：每个顶层键单独出现
+        for (String key : DisplayConfigLoader.TAB_KEYS) {
+            switch (key) {
+                case "enabled" -> shapes.add("tab:\n  enabled: true\n");
+                case "refresh-ticks" -> shapes.add("tab:\n  refresh-ticks: 20\n");
+                case "header-footer-mode" -> shapes.add("tab:\n  header-footer-mode: always\n");
+                case "contexts" -> shapes.add("tab:\n  contexts:\n    lobby: true\n");
+                case "header" -> shapes.add("tab:\n  header:\n    - key: tab.header.title\n");
+                case "footer" -> shapes.add("tab:\n  footer:\n    - key: tab.footer.hint\n");
+                case "player-name" -> shapes.add("tab:\n  player-name:\n    alive: tab.name.alive\n");
+                default -> throw new AssertionError("新的 tab 键需要在这里给出最小取值：" + key);
+            }
+        }
+        assertTrue(shapes.size() >= 10, "覆盖面太小，前置条件检查：" + shapes.size());
+
+        for (String shape : shapes) {
+            YamlConfiguration yaml = parse(shape);
+            DisplayConfigLoader.Result parsed = DisplayConfigLoader.parse(yaml);
+            assertTrue(parsed.warnings().isEmpty(),
+                    "前置条件：加载器必须零 warning 接受它 ← " + shape + "，实际 " + parsed.warnings());
+            assertNull(DisplayConfigLoader.validator().apply(yaml),
+                    "★ 加载器接受、哨兵却拒绝 —— 这正是 D14：" + shape);
+        }
+    }
+
+    @Test
+    @DisplayName("★ D14：三种曾被误判为「bare header」的最小 display.yml 现在可用且留在磁盘上")
+    void minimalDisplayShapesAreUsableNotQuarantined(@TempDir Path dir) throws IOException {
+        // 缺陷原貌：DISPLAY_BOARD_KEYS 缺 refresh-ticks、DISPLAY_TAB_KEYS 缺
+        // refresh-ticks / header-footer-mode / player-name，于是这三种「display.yml 文档里写着的写法」
+        // 全被判成 "bare header (truncated file?)" → Files.move → initDisplayFile 永久拒绝重建。
+        List<String> shapes = List.of(
+                "scoreboard:\n  refresh-ticks: 5\n",
+                "tab:\n  header-footer-mode: always\n",
+                "tab:\n  player-name:\n    alive: tab.name.alive\n");
+
+        for (String shape : shapes) {
+            File file = dir.resolve("display.yml").toFile();
+            Files.writeString(file.toPath(), shape, StandardCharsets.UTF_8);
+
+            YamlFiles.Loaded loaded = YamlFiles.load(file, DisplayConfigLoader.validator(), LOG);
+
+            assertEquals(YamlFiles.Status.OK, loaded.status(),
+                    "合法最小展示配置不得被判可疑 ← " + shape.replace("\n", "\\n") + "：" + loaded.detail());
+            assertTrue(loaded.usable(), "必须 usable，否则 ConfigManager 会当成「不写盘」");
+            assertTrue(file.exists(), "★ 文件必须留在原地 ← " + shape.replace("\n", "\\n"));
+            assertTrue(quarantineFiles(dir, "display.yml").isEmpty());
+            Files.deleteIfExists(file.toPath());
+        }
+    }
+
+    @Test
+    @DisplayName("D14：display 哨兵对「两段都没有 / 段存在但空」只告警，对未知子键只告警")
+    void displayValidatorWarnsInsteadOfQuarantining() {
+        assertWarning(DisplayConfigLoader.validator(), "other-key: 1\n",
+                "两段都没有 → 整份回退内置默认布局，但顶层还有别的键，隔离它们没意义");
+        assertWarning(DisplayConfigLoader.validator(), "scoreboard: {}\n", "段存在但一个键都没有");
+        assertWarning(DisplayConfigLoader.validator(), "scoreboard:\n  refresh-tick: 5\n",
+                "拼错的子键（少个 s）：加载器会忽略它，哨兵只该提醒");
+        assertOk(DisplayConfigLoader.validator(), "scoreboard:\n  lines: []\n", "显式空列表 = 只留标题");
+        assertOk(DisplayConfigLoader.validator(), "tab:\n  enabled: false\n");
     }
 
     // ---------------------------------------------------------------- 写盘
@@ -563,7 +763,8 @@ class YamlFilesTest {
 
     // ---------------------------------------------------------------- helpers
 
-    private static void assertFactoryOk(Path dir, String resource, java.util.function.Function<YamlConfiguration, String> validator)
+    private static void assertFactoryOk(Path dir, String resource,
+                                        java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator)
             throws IOException {
         File file = dir.resolve(Path.of(resource).getFileName().toString()).toFile();
         Files.writeString(file.toPath(), readResource(resource), StandardCharsets.UTF_8);
@@ -571,24 +772,47 @@ class YamlFilesTest {
         assertEquals(YamlFiles.Status.OK, loaded.status(), resource + " 应通过哨兵：" + loaded.detail());
     }
 
-    private static void assertSuspect(java.util.function.Function<YamlConfiguration, String> validator, String text) {
-        assertSuspect(validator, text, "");
+    /** 哨兵必须判 FATAL（= 会隔离整份文件）。 */
+    private static void assertFatal(java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator,
+                                    String text) {
+        assertFatal(validator, text, "");
     }
 
-    private static void assertSuspect(java.util.function.Function<YamlConfiguration, String> validator, String text,
-                                      String why) {
-        YamlConfiguration yaml = parse(text);
-        assertNotNull(validator.apply(yaml), "应判可疑：" + why + " ← " + text.replace("\n", "\\n"));
+    private static void assertFatal(java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator,
+                                    String text, String why) {
+        YamlFiles.Verdict verdict = validator.apply(parse(text));
+        assertNotNull(verdict, "应判 fatal：" + why + " ← " + text.replace("\n", "\\n"));
+        assertTrue(verdict.fatal(), "应判 fatal 但只是 warning（" + verdict.detail() + "）：" + why
+                + " ← " + text.replace("\n", "\\n"));
     }
 
-    private static void assertOk(java.util.function.Function<YamlConfiguration, String> validator, String text) {
+    /**
+     * 哨兵必须判 WARNING：合法但非典型 —— <b>文件照用照写，绝不隔离</b>。
+     *
+     * <p>这一档是本波（CF9 / CF12 / D14）退守的位置：任何「形状不像出厂文件」的判断都必须
+     * 落在这里，而不是 {@link #assertFatal}。</p>
+     */
+    private static void assertWarning(java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator,
+                                      String text) {
+        assertWarning(validator, text, "");
+    }
+
+    private static void assertWarning(java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator,
+                                      String text, String why) {
+        YamlFiles.Verdict verdict = validator.apply(parse(text));
+        assertNotNull(verdict, "应至少打一条 warning：" + why + " ← " + text.replace("\n", "\\n"));
+        assertFalse(verdict.fatal(), "★ 只能是 warning（隔离是不可逆动作）：" + verdict.detail() + " ← "
+                + why + " ← " + text.replace("\n", "\\n"));
+    }
+
+    private static void assertOk(java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator,
+                                 String text) {
         assertOk(validator, text, "");
     }
 
-    private static void assertOk(java.util.function.Function<YamlConfiguration, String> validator, String text,
-                                 String why) {
-        YamlConfiguration yaml = parse(text);
-        assertNull(validator.apply(yaml), "不应判可疑：" + why + " ← " + text.replace("\n", "\\n"));
+    private static void assertOk(java.util.function.Function<YamlConfiguration, YamlFiles.Verdict> validator,
+                                 String text, String why) {
+        assertNull(validator.apply(parse(text)), "不应判可疑：" + why + " ← " + text.replace("\n", "\\n"));
     }
 
     private static YamlConfiguration parse(String text) {

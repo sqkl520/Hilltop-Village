@@ -215,18 +215,24 @@ public class ShopConfigLoader {
     }
 
     /**
-     * 隔离态下的失败文案：必须点名 {@code shop.yml.corrupt} 与恢复步骤。
+     * 隔离态下的失败文案：必须点名**磁盘上真实存在**的那份隔离产物与恢复步骤。
      *
      * <p>旧文案只说「Cannot use shop.yml」，而此刻 {@code shop.yml} 已经不在磁盘上了 ——
      * 服主按文件名去数据目录找，只会找到一份不存在的文件，然后（最坏情况）手工新建一份空文件。
      * 必须明确告诉他现场在哪、怎么恢复。</p>
+     *
+     * <p><b>CF11：</b>点位不能写死 {@code shop.yml.corrupt}——{@link YamlFiles#quarantine} 正常路径
+     * 产出的是带毫秒时间戳的 {@code shop.yml.corrupt.<stamp>}，固定名永远不会出现。这里用
+     * {@link YamlFiles#newestQuarantinedCopy} 取真实文件名，找不到现场时才退回前缀名。</p>
      */
     private static String quarantinedMessage(File file) {
-        return "shop.yml is missing but " + corruptFile(file).getName()
+        File evidence = YamlFiles.newestQuarantinedCopy(file);
+        String name = evidence != null ? evidence.getName() : corruptFile(file).getName();
+        return "shop.yml is missing but " + name
                 + " is present: the file was quarantined because it could not be parsed."
                 + " Kept the shop unavailable instead of rebuilding the factory template."
-                + " Restore/repair the content from " + corruptFile(file).getName()
-                + " as shop.yml, then restart the server or run /hilltop shop reload.";
+                + " Copy " + name + " back to shop.yml (repair it first if needed),"
+                + " then run /hilltop shop reload or restart the server.";
     }
 
     /**
