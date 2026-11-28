@@ -1066,9 +1066,10 @@ public class WaveManager {
             if (mob == null || !mob.isValid()) {
                 // 不能直接 activeMobs.remove(mob)：集合是 ConcurrentHashMap.newKeySet()，
                 // 它对 null 键抛 NPE，而这里的分支正是「mob 可能为 null」。
-                // 这个分支本身不可达（newKeySet 拒 null、九个 add 点都传活实体），
-                // 但写法必须与判据一致：null 直接跳过，非 null 的失效实体才出列。
-                if (mob != null) activeMobs.remove(mob);
+                // 改走已有的 discardMob（第一步就是 null 守卫），既清实体又出列，
+                // 语义与下面「无人可战」分支同款。该分支本身不可达（newKeySet 拒 null、
+                // 九个 add 点都传活实体），但写法必须与判据一致。
+                discardMob(mob);
                 continue;
             }
             if (alive.isEmpty()) {
