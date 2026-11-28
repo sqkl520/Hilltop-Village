@@ -447,6 +447,51 @@ class ConfigManagerTest extends MockBukkitTestBase {
                 "非 item 材质也必须走同一条 warning 分支：" + logs.lines());
     }
 
+    @Test
+    @DisplayName("loadFromFile: villager-health: .nan 退回默认值并打 warning（M20）")
+    void nonFiniteVillagerHealthIsRejectedAndMarkedDirty() throws Exception {
+        BareHost host = loadBareHost();
+        ensureShippedSettings(host);
+        File settings = settingsFile(host);
+        // 必须写<b>原始文档文本</b>而不是 yaml.set(...)：set 一个 ".nan" 字符串只会得到 String，
+        // 而 SnakeYAML 只有从文档里读到裸的 `.nan` 才会产出 Double.NaN ——
+        // 那正是「第三方工具 / 手抖写入空值」在磁盘上的真实形态。
+        String shipped = MockBukkitTestBase.TestPaths.read(settings);
+        MockBukkitTestBase.TestPaths.write(settings,
+                shipped.replaceAll("(?m)^villager-health:.*$", "villager-health: .nan"));
+
+        MockBukkitTestBase.LogCapture logs = attachLogCapture(host.getLogger());
+        ConfigManager config = new ConfigManager(host);
+
+        double health = config.getActiveConfig().getVillagerHealth();
+        assertTrue(Double.isFinite(health),
+                "★ NaN 必须在读盘层就被拦住；Math.max(1.0, NaN) 仍是 NaN，"
+                        + "村民生成侧的兜底救不了它。实际值：" + health);
+        assertEquals(ConfigManager.DEFAULT_VILLAGER_HEALTH, health, 1e-9,
+                "非有限值退回出厂默认，而不是夹到下限（那会把村民变成一击必死）");
+        assertTrue(logs.anyContains("villager-health"),
+                "静默改写管理员的配置是最难查的一类问题，必须留 WARNING：" + logs.lines());
+        assertTrue(config.hasUnsavedChanges(),
+                "归一化改了内存值 → 必须标记未保存，否则这次收敛永远回不到磁盘");
+    }
+
+    @Test
+    @DisplayName("loadFromFile: villager-health 越界值被夹到 1..1000（M20）")
+    void outOfRangeVillagerHealthIsClamped() throws Exception {
+        BareHost host = loadBareHost();
+        ensureShippedSettings(host);
+        File settings = settingsFile(host);
+        YamlConfiguration yaml = new YamlConfiguration();
+        yaml.loadFromString(MockBukkitTestBase.TestPaths.read(settings));
+        yaml.set("villager-health", 50_000.0);
+        MockBukkitTestBase.TestPaths.write(settings, yaml.saveToString());
+
+        ConfigManager config = new ConfigManager(host);
+
+        assertEquals(ConfigManager.MAX_VILLAGER_HEALTH, config.getActiveConfig().getVillagerHealth(), 1e-9,
+                "越界值必须夹到上限：它最终写进 Attribute#MAX_HEALTH 的 baseValue，无上限会被原版拒收");
+    }
+
     // ---------------------------------------------------------------- 工具
 
     /** 4 个已知顶层键：超过 CF12 的稀疏告警阈值，夹具完全无告警。 */
