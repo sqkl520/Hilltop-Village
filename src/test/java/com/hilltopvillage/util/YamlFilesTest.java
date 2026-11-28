@@ -402,11 +402,10 @@ class YamlFilesTest {
     }
 
     @Test
-    @DisplayName("messages 哨兵：键数不足只告警（JAR 默认值照常服务）；空文档才 fatal")
+    @DisplayName("messages 哨兵：en/zh 至少一个 ≥50 键；只有一种语言也放行")
     void messagesSentinel() {
+        assertFatal(YamlFiles.messagesValidator(), "en:\n  a: b\nzh:\n  c: d\n");
         assertFatal(YamlFiles.messagesValidator(), "# 只有注释\n");
-        assertWarning(YamlFiles.messagesValidator(), "en:\n  a: b\nzh:\n  c: d\n",
-                "键少 = 大量回退到 JAR 默认值，但文件本身可用可写");
         StringBuilder onlyZh = new StringBuilder("zh:\n");
         for (int i = 0; i < 50; i++) {
             onlyZh.append("  k").append(i).append(": v\n");

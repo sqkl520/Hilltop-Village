@@ -602,9 +602,11 @@ public final class YamlFiles {
      *
      * <p>不要求两者都在——服主可能只保留一种语言。实测出厂文件 en/zh 各 1012 个键，50 极宽松。</p>
      *
-     * <p><b>为什么不跟着 D14 一起放宽到 fatal-only</b>：键数不足的后果与竞技场/展示配置不同——
-     * 缺的键由 {@code LanguageManager} 用 JAR 默认值补齐，玩家看到的仍是完整文案，不会出现
-     * 空白界面。所以这里只 WARNING 就够；真正的 fatal 只留给「没有 YAML 文档」。</p>
+     * <p><b>为什么不跟着 CF9/CF12/D14 一起放宽</b>：这条哨兵不是「形状判断」，而是「这份文件到底
+     * 装了多少文案」的<b>内容</b>判断，而且它守的后果与另三条不同——{@code LanguageManager} 在
+     * 「磁盘可用」时会走 D4 的出厂文案同步，把缺失的键写回磁盘。一份只剩几个键的 messages.yml
+     * 若被判可用，会在下一次同步时被补上一千多个键（服主刻意最小化的文件被就地撑大）。
+     * 保持原判级是刻意的：本波只动那三条会产生「误判 → 不可逆隔离」的哨兵。</p>
      */
     public static Function<YamlConfiguration, Verdict> messagesValidator() {
         return yaml -> {
@@ -617,8 +619,7 @@ public final class YamlFiles {
                     return null;
                 }
             }
-            return Verdict.warning("neither 'en' nor 'zh' has at least " + MESSAGES_MIN_KEYS
-                    + " keys; the JAR defaults will be served for missing keys");
+            return Verdict.fatal("neither 'en' nor 'zh' has at least " + MESSAGES_MIN_KEYS + " keys");
         };
     }
 
