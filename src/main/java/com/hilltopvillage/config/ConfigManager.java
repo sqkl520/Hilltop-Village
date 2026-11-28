@@ -108,6 +108,17 @@ public class ConfigManager {
     private static final Set<String> KNOWN_TOP_LEVEL_KEYS = YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS;
 
     /**
+     * M20：{@code villager-health} 的默认/边界值转发（真源在 {@link GameConfig}）。
+     *
+     * <p>三个值刻意收在配置实体上，与 {@link GameConfig#LEGACY_WAVE_TIMEOUT_SECONDS} 同一处——
+     * {@code VillagerSystem} 生成侧也要用它们，而那条路径只持有 {@link GameConfig}、不持有本类。
+     * 这里保留别名只是为了让读盘归一化的调用点读起来自洽。</p>
+     */
+    public static final double DEFAULT_VILLAGER_HEALTH = GameConfig.DEFAULT_VILLAGER_HEALTH;
+    public static final double MIN_VILLAGER_HEALTH = GameConfig.MIN_VILLAGER_HEALTH;
+    public static final double MAX_VILLAGER_HEALTH = GameConfig.MAX_VILLAGER_HEALTH;
+
+    /**
      * monsters-config.yml 里「会被写回、但本文件不读取」的键（monsters-config-dc-002）。
      *
      * <p>这份拆分是作者知情的设计，不是漂移：这些键的真实消费点在 game-settings.yml 的
@@ -462,7 +473,14 @@ public class ConfigManager {
         }
         if (hasNumber(disk, "villager-health")
                 && Double.compare(activeConfig.getVillagerHealth(), baseline.getVillagerHealth()) == 0) {
-            activeConfig.setVillagerHealth(disk.getDouble("villager-health"));
+            // M20：外部合并与 loadFromFile 走同一条归一化 —— 两处任一漏掉，
+            // 「手改文件后 reloadconfig」就会是一条绕过归一化的侧门。
+            double rawVillagerHealth = disk.getDouble("villager-health");
+            double normalizedVillagerHealth = normalizeVillagerHealth(rawVillagerHealth, plugin);
+            if (Double.compare(normalizedVillagerHealth, rawVillagerHealth) != 0) {
+                loadTimeNormalizationPending = true;
+            }
+            activeConfig.setVillagerHealth(normalizedVillagerHealth);
         }
         if (hasNumber(disk, "rejoin-timeout-seconds")
                 && activeConfig.getRejoinTimeoutSeconds() == baseline.getRejoinTimeoutSeconds()) {
@@ -788,6 +806,43 @@ public class ConfigManager {
     /** #7：修复必须至少消耗 1 个物品；0 = 免费、负数 = 反向增加物品。 */
     private static int normalizeRepairCostAmount(int raw) {
         return Math.max(1, raw);
+    }
+
+    /**
+     * M20：{@code villager-health} 的读盘归一化。
+     *
+     * <p>邻键（wave-timeout / victory-waves / repair-cost / explode-damage）都有归一化，只有它是裸
+     * {@code getDouble} 赋值 —— 于是 {@code villager-health: .nan}（SnakeYAML 会把 {@code .nan}
+     * 解析成 {@link Double#NaN}，第三方工具写入的空值也会走到这里）一路流进
+     * {@code Attribute#setBaseValue} 与 {@code setHealth}。</p>
+     *
+     * <p><b>为什么不能指望 {@code VillagerSystem} 侧的 {@code Math.max(1.0, x)} 兜住</b>：
+     * {@code Math.max(1.0, NaN)} 仍是 NaN。而 {@code CraftLivingEntity#setHealth} 的范围检查
+     * {@code d >= 0 && d <= getMaxHealth()} 对 NaN 恒为假 → 抛 IAE → {@code spawnAll()} 半途中止，
+     * 后面的村民不再生成，而这时账本里已有村民 ⇒ 全灭判负可能永不触发。必须在两处都挡：
+     * 这里把内存值收敛成「一定合法」，生成侧再守一次防的是绕过本类直接改 {@link GameConfig} 的调用方。</p>
+     *
+     * <p>NaN 退回出厂默认（{@link #DEFAULT_VILLAGER_HEALTH}）而不是夹到边界：NaN 不携带可推断的
+     * 意图，夹成 1.0 会把村民变成一击必死，比「用默认值 + 一条 WARNING」难诊断得多。
+     * ±Infinity 则夹到对应边界（意图明确：无穷大 = 越界）。</p>
+     *
+     * @param raw 磁盘上的原始值
+     * @param plugin 日志出口；为 null 时静默（测试里常不关心这条日志）
+     * @return 落在 [{@link #MIN_VILLAGER_HEALTH}, {@link #MAX_VILLAGER_HEALTH}] 内的有限值
+     */
+    static double normalizeVillagerHealth(double raw, HilltopVillagePlugin plugin) {
+        if (Double.isNaN(raw)) {
+            if (plugin != null) {
+                plugin.getLogger().warning("Invalid villager-health (NaN); falling back to the default "
+                        + DEFAULT_VILLAGER_HEALTH);
+            }
+            return DEFAULT_VILLAGER_HEALTH;
+        }
+        double clamped = Math.min(MAX_VILLAGER_HEALTH, Math.max(MIN_VILLAGER_HEALTH, raw));
+        if (clamped != raw && plugin != null) {
+            plugin.getLogger().warning("villager-health " + raw + " is out of range, clamped to " + clamped);
+        }
+        return clamped;
     }
 
     /**
@@ -1488,7 +1543,16 @@ public class ConfigManager {
             activeConfig.setWaveTimeoutSeconds(normalizedTimeout);
         }
         if (settingsYaml.contains("defeat-countdown-seconds")) activeConfig.setDefeatCountdownSeconds(settingsYaml.getInt("defeat-countdown-seconds"));
-        if (settingsYaml.contains("villager-health")) activeConfig.setVillagerHealth(settingsYaml.getDouble("villager-health"));
+        if (settingsYaml.contains("villager-health")) {
+            double rawVillagerHealth = settingsYaml.getDouble("villager-health");
+            double normalizedVillagerHealth = normalizeVillagerHealth(rawVillagerHealth, plugin);
+            // M20：归一化改了内存值 → 内存已与磁盘不一致，必须登记，
+            // 否则快照的「已落盘」判决会让收敛结果永远回不到磁盘（同 wave-timeout 的先例）。
+            if (Double.compare(normalizedVillagerHealth, rawVillagerHealth) != 0) {
+                loadTimeNormalizationPending = true;
+            }
+            activeConfig.setVillagerHealth(normalizedVillagerHealth);
+        }
         if (settingsYaml.contains("rejoin-timeout-seconds")) activeConfig.setRejoinTimeoutSeconds(settingsYaml.getInt("rejoin-timeout-seconds"));
         if (settingsYaml.contains("empty-arena-end-seconds")) activeConfig.setEmptyArenaEndSeconds(settingsYaml.getInt("empty-arena-end-seconds"));
         // fix5 M-04：两个阈值键均已就绪，检查交叉告警（仅告警、不改值）
