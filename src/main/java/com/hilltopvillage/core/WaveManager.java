@@ -1064,7 +1064,11 @@ public class WaveManager {
         int handled = 0;
         for (LivingEntity mob : new ArrayList<>(activeMobs)) {
             if (mob == null || !mob.isValid()) {
-                activeMobs.remove(mob);
+                // 不能直接 activeMobs.remove(mob)：集合是 ConcurrentHashMap.newKeySet()，
+                // 它对 null 键抛 NPE，而这里的分支正是「mob 可能为 null」。
+                // 这个分支本身不可达（newKeySet 拒 null、九个 add 点都传活实体），
+                // 但写法必须与判据一致：null 直接跳过，非 null 的失效实体才出列。
+                if (mob != null) activeMobs.remove(mob);
                 continue;
             }
             if (alive.isEmpty()) {
@@ -1121,7 +1125,18 @@ public class WaveManager {
         return result;
     }
 
-    /** 从给定玩家列表中取离 {@code from} 最近的一个（列表非空时保证返回非 null）。 */
+    /**
+     * 从给定玩家列表中取离 {@code from} 最近的一个。
+     *
+     * <p><b>前置条件（调用方保证）：</b>列表非空。返回值的语义是「列表第一个元素作为兜底」——
+     * 循环里的 world 过滤可能一个玩家都没命中（例如怪物自己已被外部插件传出竞技场世界），
+     * 此时「最近」无定义，返回播种值 {@code players.get(0)} 是<b>刻意的救援目标</b>：
+     * 把跑掉的怪物拉回某个真实玩家身边，而不是返回 null 让它留在 activeMobs 里卡住清波
+     * （{@code wave-timeout-seconds} 默认为 0 时没有第二阶段兜底）。</p>
+     *
+     * <p>当前唯一调用方 {@link #getAlivePlayersInWorld()} 已按竞技场世界过滤，因此正常情况下
+     * 每个元素都与 {@code from} 同世界。</p>
+     */
     private Player nearestPlayer(List<Player> players, Location from) {
         Player best = players.get(0);
         double bestDistSq = Double.MAX_VALUE;

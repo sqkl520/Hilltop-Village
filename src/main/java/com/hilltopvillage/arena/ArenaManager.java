@@ -877,17 +877,14 @@ public final class ArenaManager {
         if (!Double.isFinite(value)) throw new IllegalArgumentException("Invalid coordinate " + path + "." + key);
         return value;
     }
-    private static boolean validLocation(Location location, String worldName) {
-        return location != null && Double.isFinite(location.getX()) && Double.isFinite(location.getY())
-                && Double.isFinite(location.getZ()) && Float.isFinite(location.getYaw()) && Float.isFinite(location.getPitch())
-                && (location.getWorld() == null
-                        || worldName.equalsIgnoreCase(location.getWorld().getName()));
-    }
-
     /**
-     * {@link #validLocation(Location, String)} 的可解释版本：通过时返回 {@code null}，
-     * 否则返回一句「是哪个位置、哪一条不满足」，供 {@link #validationFailure(ArenaDefinition)} 汇总。
-     * 判定条件与 {@code validLocation} 逐条一致（保持两个入口同口径）。
+     * 坐标合法性判定：通过时返回 {@code null}，否则返回一句「是哪个位置、哪一条不满足」，
+     * 供 {@link #validationFailure(ArenaDefinition)} 汇总给管理员。
+     *
+     * <p><b>这是唯一的坐标判定入口。</b>旧实现还有一个布尔版 {@code validLocation}，
+     * 它的 javadoc 声称「与可解释版逐条一致（保持两个入口同口径）」，但全项目只有声明处的
+     * 两处 javadoc 引用它、三个活体调用点全走本方法——一条死代码，却给下一个改规则的人
+     * 留下「改一处就够、另一处会自动跟随」的错误印象。已删除。</p>
      */
     private static String invalidLocation(Location location, String worldName, String what) {
         if (location == null) return what + " is null";

@@ -195,13 +195,12 @@ public class AirdropSpawnGoal implements Goal<Mob> {
         // 核心兜底分支才需要读取核心坐标：把它放到玩家候选循环之后，
         // 避免「有玩家候选却完全不需要核心」时也去碰 GameManager 的核心字段。
         //
-        // ⚠️ null 守卫的实际防护力有限（已核实，与 ArenaInstance#getCoreLocation 的说明一致）：
-        // GameManager#getCoreLocation() 的实现是 coreLocation.clone()，字段为 null 时 NPE 在
-        // 调用<b>内部</b>就抛出了，走不到下面的判断。四层前置条件保证本 Goal 运行期间核心非空：
+        // null 守卫是有效的：GameManager#getCoreLocation() 空安全（未部署时返回 null）。
+        // 活动实例上还另有四层前置条件保证本 Goal 运行期间核心非空：
         //   ① ArenaInstance 构造函数解引用 core；② MultiArenaManager 两条构建路径都拒绝未部署核心；
         //   ③ 全项目唯一写点 AdminDeployManager.saveSpawnPoints() 仅在非空时才转发；
         //   ④ 本 Goal 只在刷怪时挂到 flying-dropper 上，而刷怪只在开局后发生。
-        // 因此这个判断按代码惯例保留（与调用方「null = 未部署」的约定一致），但不要指望它兜住 NPE。
+        // 保留判断是为了与调用方「null = 未部署」的约定一致（部署期构造的 GameManager 确实可能为 null）。
         Location core = gameManager.getCoreLocation();
         if (core == null) return null;
 

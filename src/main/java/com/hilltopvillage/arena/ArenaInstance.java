@@ -979,13 +979,11 @@ public class ArenaInstance implements IArena {
      * {@code definition} 始终是构造期快照（{@link #applyGameParams} 也只换数值、不碰坐标）。
      * 读快照会让「部署后不重启服务器」的玩家继续在旧核心位置复活。</p>
      *
-     * <p><b>空值说明（已核实）：</b>{@link GameManager#getCoreLocation()} 的实现是
-     * {@code coreLocation.clone()}，核心为 null 时会 NPE，所以「先取再判空」的写法在这里无效
-     * （NPE 在调用内部就抛出了）。但活动实例的 core 不可能为 null：
-     * {@code MultiArenaManager} 的实例构建路径（启用队列 {@code processEnableQueue}）在
-     * {@code new ArenaInstance(...)} 之前拒绝未部署核心，{@link ArenaInstance} 构造函数本身也会
-     * 解引用 core，且全项目唯一写点 {@code AdminDeployManager.saveSpawnPoints()} 仅在非空时才向
-     * {@code gameManager.setCoreLocation(...)} 转发。因此这里直接读取，不用 try/catch 掩盖异常；
+     * <p><b>空值说明：</b>{@link GameManager#getCoreLocation()} 是空安全的（未部署时返回
+     * {@code null}，见该方法的 javadoc），因此「先取再判空」在这里是有效写法。活动实例的
+     * core 也的确不可能为 null：{@code MultiArenaManager} 的实例构建路径
+     * （启用队列 {@code processEnableQueue}）在 {@code new ArenaInstance(...)} 之前拒绝
+     * 未部署核心，且 {@link ArenaInstance} 构造函数本身就会解引用 core。
      * 调用方仍按「null = 未部署」判空（见 isPlayable 的检查链）。</p>
      */
     @Override

@@ -221,7 +221,13 @@ public class HilltopVillagePlugin extends JavaPlugin implements Listener {
         }
 
         getLogger().info("Hilltop Village has been enabled!");
-        getLogger().info("Multi-arena system loaded with " + multiArenaManager.getActiveArenas().size() + " arenas");
+        // 启动日志必须区分「定义 / 排队 / 实例」三个数：竞技场实例由启用队列在第 1 tick
+        // 才创建，此刻 getActiveArenas() 恒为 0。旧日志只打这个 0，健康服务器上看起来
+        // 像「一个竞技场都没加载」，排障时会往完全错误的方向查。
+        getLogger().info("Multi-arena system loaded with "
+                + multiArenaManager.getDefinitionManager().getRegistry().list().size() + " definition(s), "
+                + multiArenaManager.getEnableQueue().size() + " queued for enabling, "
+                + multiArenaManager.getActiveArenas().size() + " active arena(s)");
     }
 
     @Override

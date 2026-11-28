@@ -70,7 +70,9 @@ public class TpsDiagnostic {
         sender.sendMessage(msg(sender, "tps.server-header"));
         for (World world : Bukkit.getWorlds()) {
             int entityCount = world.getEntityCount();
-            int loadedChunks = world.getLoadedChunks().length;
+            // getChunkCount() 是 O(1) 的计数字段；getLoadedChunks() 会把整块 Chunk[] 拿出来再取 length。
+            // 相邻的 getEntityCount/getTileEntityCount 本就是 Paper-only API，所以这里没有移植顾虑。
+            int loadedChunks = world.getChunkCount();
             int tileEntities = 0;
             try {
                 tileEntities = world.getTileEntityCount();

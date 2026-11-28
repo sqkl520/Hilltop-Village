@@ -569,7 +569,9 @@ public class MultiArenaManager {
      * 隔离窗口 = 退役瞬间仍可能排队的「结算倒计时」+「延迟 reset」的最大耗时，
      * 窗口结束前同世界的新实例不会被创建（启用请求留在队列里自动重试）。</p>
      *
-     * @param retiredState 退役前的 {@link GameState}（必须在 {@code stopGame()} 之前取得）
+     * @param retiredState 退役前的 {@link GameState}（必须在 {@code stopGame()} 之前取得）；
+     *                     现在只用于日志与将来的分支，不影响隔离窗口长度（见
+     *                     {@link #computeRetireGraceSeconds}）
      */
     private void retireArena(String arenaId, ArenaInstance arena, GameState retiredState) {
         // fix-critical D2 纵深防御：退役瞬间就把不在线的成员摘干净。
@@ -594,20 +596,21 @@ public class MultiArenaManager {
     }
 
     /**
-     * 隔离窗口秒数。
+     * 隔离窗口秒数 = {@code settings.arena-reset-delay} + 2 秒余量。
      *
-     * <p>退役前处于 VICTORY/DEFEAT 时，{@code beginEndSequence()} 的结算倒计时仍在排队
-     * （倒计时结束还会再排一次延迟 reset），因此窗口 = {@code defeat-countdown-seconds}
-     * + {@code settings.arena-reset-delay}；其余状态（WAITING/ENDING 等）只可能在
-     * {@code stopGame()} 时排一次延迟 reset，窗口 = {@code settings.arena-reset-delay}。
-     * 两种情形都在此基础上留 2 秒余量。</p>
+     * <p><b>为什么不再加 {@code defeat-countdown-seconds}：</b>退役的唯一入口是
+     * {@link #disableArena} / {@link #stopArena}，两者都在调 {@link #retireArena} 之前先
+     * {@code arena.stopGame()}，而 {@code stopGame()} 的第一步就是
+     * {@code cancelEndSequence()} —— 结算倒计时已被取消，退役后不可能还有第二段延迟 reset
+     * 排在它后面。旧实现给 VICTORY/DEFEAT 额外加一份 {@code defeat-countdown-seconds}，
+     * 那段时间没有任何排队的重置任务，只是白白延长世界隔离（玩家多等几十秒才能重开）。</p>
+     *
+     * <p>{@code retiredState} 参数因此不再影响结果，但保留签名：调用方取它的时机
+     * （{@code stopGame()} 之前）本身就是一条需要说明的约束，将来若真的出现
+     * 「退役时仍留着活跃 end sequence」的入口，就在此处按状态分支。</p>
      */
     private int computeRetireGraceSeconds(GameState retiredState) {
-        int seconds = definitionManager.getArenaResetDelaySeconds() + 2;
-        if (retiredState == GameState.VICTORY || retiredState == GameState.DEFEAT) {
-            seconds += plugin.getConfigManager().getActiveConfig().getDefeatCountdownSeconds();
-        }
-        return seconds;
+        return definitionManager.getArenaResetDelaySeconds() + 2;
     }
 
     private void ensureRetiredCleanupTaskRunning() {
@@ -656,8 +659,16 @@ public class MultiArenaManager {
 
             retiredArenas.remove(entry.getKey());
             releasedAny = true;
-            plugin.getLogger().info("Arena " + entry.getKey() + " quarantine finished, world "
-                    + retired.worldName() + " can be enabled again");
+            // 日志按真实原因分支：仍在回滚时不能说「可以再次启用」——那一刻启用请求会被
+            // 回滚本身挡住（processEnableQueue 的 world-busy 检查），两句话连读会自相矛盾。
+            if (restoring) {
+                plugin.getLogger().info("Arena " + entry.getKey()
+                        + " quarantine released while world " + retired.worldName()
+                        + " is still rolling back; enable requests stay queued until the rollback finishes");
+            } else {
+                plugin.getLogger().info("Arena " + entry.getKey() + " quarantine finished, world "
+                        + retired.worldName() + " can be enabled again");
+            }
         }
 
         // 有世界被解封且仍有排队请求时，恢复启用队列处理
