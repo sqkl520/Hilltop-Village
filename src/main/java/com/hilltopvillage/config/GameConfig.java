@@ -50,27 +50,14 @@ public class GameConfig {
     public static final int LEGACY_WAVE_TIMEOUT_SECONDS = 120;
     /** 失败结算倒计时（秒）：显示统计后传送回大厅的等待时间 */
     private int defeatCountdownSeconds = 20;
-
     /**
-     * 村民最大生命值的出厂默认值（M20）。
+     * 村民最大生命值。
      *
-     * <p>与 {@link #LEGACY_WAVE_TIMEOUT_SECONDS} 同一处：这些常量被两侧共用。
-     * {@code ConfigManager} 在读盘时用它兜住 NaN（{@code .nan} 会原样解析成 {@link Double#NaN}），
-     * {@code VillagerSystem} 在生成村民时用它兜住「绕过读盘归一化直接改坏配置对象」的调用方。</p>
+     * <p>出厂值 20 与 {@code ConfigManager.DEFAULT_VILLAGER_HEALTH} 必须一致 ——
+     * 后者是读盘归一化在遇到 NaN 时用的兜底值。两处的一致性由
+     * {@code VillagerHealthDefaultsTest} 断言（M20）。</p>
      */
-    public static final double DEFAULT_VILLAGER_HEALTH = 20.0;
-    /** 村民血量下限：0 会让村民一生成就死，负数无意义。 */
-    public static final double MIN_VILLAGER_HEALTH = 1.0;
-    /**
-     * 村民血量上限。
-     *
-     * <p>1000 与 {@code GameRulesMenu} / 部署向导的输入边界一致；更重要的原因是它最终会被写成
-     * {@link org.bukkit.attribute.Attribute#MAX_HEALTH} 的 {@code baseValue}，无上限的值会让
-     * 原版 {@code setHealth} 的范围检查拒收，进而中断整批村民生成。</p>
-     */
-    public static final double MAX_VILLAGER_HEALTH = 1000.0;
-    /** 村民最大生命值 */
-    private double villagerHealth = DEFAULT_VILLAGER_HEALTH;
+    private double villagerHealth = 20.0;
     /** 掉线重连窗口（秒），0 = 关闭重连（掉线即离开） */
     private int rejoinTimeoutSeconds = 60;
     /**

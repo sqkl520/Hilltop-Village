@@ -108,15 +108,20 @@ public class ConfigManager {
     private static final Set<String> KNOWN_TOP_LEVEL_KEYS = YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS;
 
     /**
-     * M20：{@code villager-health} 的默认/边界值转发（真源在 {@link GameConfig}）。
+     * M20：{@code villager-health} 的默认值与合法区间。
      *
-     * <p>三个值刻意收在配置实体上，与 {@link GameConfig#LEGACY_WAVE_TIMEOUT_SECONDS} 同一处——
-     * {@code VillagerSystem} 生成侧也要用它们，而那条路径只持有 {@link GameConfig}、不持有本类。
-     * 这里保留别名只是为了让读盘归一化的调用点读起来自洽。</p>
+     * <p>{@code DEFAULT_VILLAGER_HEALTH} 必须与 {@link GameConfig} 里
+     * {@code villagerHealth} 字段的初值一致 —— 前者是归一化在遇到 NaN 时的兜底值，
+     * 两者不一致会让「配置里写了 NaN」和「键根本不存在」得到不同的村民血量。
+     * 该一致性由 {@code VillagerHealthDefaultsTest} 断言。</p>
+     *
+     * <p>上限 1000 与 {@code GameRulesMenu} / 部署向导的输入边界一致；更重要的原因是它最终会被写成
+     * {@link org.bukkit.attribute.Attribute#MAX_HEALTH} 的 {@code baseValue}，超出后原版
+     * {@code setHealth} 的范围检查会拒收，进而中断整批村民生成。下限 1 是「不能生成一只零血村民」。</p>
      */
-    public static final double DEFAULT_VILLAGER_HEALTH = GameConfig.DEFAULT_VILLAGER_HEALTH;
-    public static final double MIN_VILLAGER_HEALTH = GameConfig.MIN_VILLAGER_HEALTH;
-    public static final double MAX_VILLAGER_HEALTH = GameConfig.MAX_VILLAGER_HEALTH;
+    public static final double DEFAULT_VILLAGER_HEALTH = 20.0;
+    public static final double MIN_VILLAGER_HEALTH = 1.0;
+    public static final double MAX_VILLAGER_HEALTH = 1000.0;
 
     /**
      * monsters-config.yml 里「会被写回、但本文件不读取」的键（monsters-config-dc-002）。

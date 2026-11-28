@@ -492,6 +492,26 @@ class ConfigManagerTest extends MockBukkitTestBase {
                 "越界值必须夹到上限：它最终写进 Attribute#MAX_HEALTH 的 baseValue，无上限会被原版拒收");
     }
 
+    /**
+     * M20 的常量漂移网。
+     *
+     * <p>{@link ConfigManager#DEFAULT_VILLAGER_HEALTH} 是归一化遇到 NaN 时的兜底值，而
+     * {@code GameConfig} 的字段初值是「键不存在」时的默认值。两者不一致的话，
+     * 「配置里写了 NaN」与「配置里没写这个键」会得到不同的村民血量 —— 同一条目里两种默认值，
+     * 是最难解释的一类现象。这两个值分处两个文件、没有编译期约束，所以留一条测试钉住。</p>
+     */
+    @Test
+    @DisplayName("M20: ConfigManager 的默认村民血量必须与 GameConfig 的字段初值一致")
+    void villagerHealthDefaultMatchesGameConfig() {
+        assertEquals(new GameConfig().getVillagerHealth(), ConfigManager.DEFAULT_VILLAGER_HEALTH, 1e-9,
+                "ConfigManager.DEFAULT_VILLAGER_HEALTH 与 GameConfig.villagerHealth 的初值必须一致");
+        assertEquals(20.0, ConfigManager.DEFAULT_VILLAGER_HEALTH, 1e-9,
+                "出厂默认值是有意选择的（原版村民血量），改动要一并看 CHANGELOG");
+        assertEquals(ConfigManager.MIN_VILLAGER_HEALTH,
+                Math.min(ConfigManager.MIN_VILLAGER_HEALTH, ConfigManager.MAX_VILLAGER_HEALTH),
+                "下限必须 ≤ 上限，否则 clamp 的两端会自相矛盾");
+    }
+
     // ---------------------------------------------------------------- 工具
 
     /** 4 个已知顶层键：超过 CF12 的稀疏告警阈值，夹具完全无告警。 */
