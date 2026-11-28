@@ -8,6 +8,10 @@
 > 与 PlaceholderAPI 集成；另有若干运维可见的提示改进。
 > 测试套件 991 → 1036 项（Failures 0 / Errors 0 / Skipped 1）。
 
+### Changed（2026-11-24 — 仓库迁移）
+
+- **仓库迁到组织 `DreamSkySoapyWater`，全部自引用链接同步更新**：`README.md` / `README-EN.md`（构建徽章、Release 徽章、License 徽章、`gh release download --repo` 示例、Star History 三处）、`SECURITY.md` / `SECURITY-EN.md`（报漏洞链接）、`.github/ISSUE_TEMPLATE/config.yml`（安全公告与文档目录入口）、`NOTICE`（PolyForm 的 Required Notice 两处）共 6 个文件 20 处。**徽章与 Star History 不能靠旧地址重定向**：GitHub 的重定向只对浏览器与 git 生效，`shields.io` 与 `star-history` 的 API 各自独立取数，继续写旧路径会长期显示空数据或旧数据
+
 ### Added（2026-11-23 — PlaceholderAPI 集成）
 
 - **`display.yml` 与 `messages.yml` 的文本现在支持 PlaceholderAPI 占位符**：此前插件里**没有任何一行**引用 PAPI，`player-name` 只能指向一个 i18n 键，所以玩家无法在 Hilltop 的名字里显示自己的 UserPrefix 前缀 —— 别的服靠 TAB-Bridge 把前缀桥到代理 TAB，但本插件的 `player-name` 走自己的渲染路径，那条链在这里是断的。现新增 `util/PlaceholderResolver`，在三个渲染点解析：`TabListManager.nameText`（即 `playerListName`）、`TabListManager.renderLine`、`ArenaScoreboard.renderLine`

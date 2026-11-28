@@ -4,15 +4,15 @@ English | [简体中文](README.md)
 
 **A cooperative PvE tower-defense plugin for Paper servers** — a group of players defends villagers and energy nodes against increasingly strong waves. Unlike the usual competitive minigame plugins, this one is built around **cooperation**: there are no opposing teams, and whether you win depends on the whole group surviving every wave together.
 
-[![build](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml/badge.svg)](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml)
-[![release](https://img.shields.io/github/v/release/sqkl520/Minecraft-server-plugin-Hilltop-Defense?include_prereleases&label=release)](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/releases)
-[![license](https://img.shields.io/github/license/sqkl520/Minecraft-server-plugin-Hilltop-Defense?label=license)](LICENSE)
+[![build](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml/badge.svg)](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml)
+[![release](https://img.shields.io/github/v/release/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense?include_prereleases&label=release)](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/releases)
+[![license](https://img.shields.io/github/license/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense?label=license)](LICENSE)
 
 ## Quick start
 
 ```bash
 # 1. Download the latest JAR (or grab it from the Releases page)
-gh release download --repo sqkl520/Minecraft-server-plugin-Hilltop-Defense \
+gh release download --repo DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense \
     --pattern "*SNAPSHOT*.jar" --dir plugins/
 
 # 2. Requirements: Paper 1.21.4+ / Java 21. Drop it in plugins/ and restart.
@@ -898,8 +898,8 @@ Any use, modification, or distribution must retain the `LICENSE` and `NOTICE` fi
 
 <a href="https://www.star-history.com/?repos=sqkl520%2FMinecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=sqkl520/Minecraft-server-plugin-Hilltop-Defense&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=sqkl520/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=sqkl520/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
  </picture>
 </a>

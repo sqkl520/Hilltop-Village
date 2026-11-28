@@ -11,7 +11,7 @@ exploited before a fix ships.
 Use one of these private channels:
 
 1. **GitHub private advisory** (preferred) —
-   [Security → Report a vulnerability](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/security/advisories/new)
+   [Security → Report a vulnerability](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/security/advisories/new)
    on this repository. This keeps the report, the discussion and the eventual fix
    private until a patched release is published.
 2. **Email** — `sqkl520soap@gmail.com`, with `[Hilltop Village security]` in the
