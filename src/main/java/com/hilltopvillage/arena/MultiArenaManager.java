@@ -458,7 +458,7 @@ public class MultiArenaManager {
         // 因此退役时把该世界放进隔离窗口，窗口结束前不允许创建同世界的新实例。
         arena.stopGame();
         purgePlayerArenaMapping(arenaId);
-        retireArena(arenaId, arena, state);
+        retireArena(arenaId, arena);
         activeArenas.remove(arenaId);
         statuses.put(arenaId, ArenaStatus.DISABLED);
 
@@ -513,10 +513,9 @@ public class MultiArenaManager {
         if (!plugin.isEnabled()) {
             arena.resetNow();
         } else {
-            GameState retiredState = arena.getState();
             arena.stopGame();
             // 启用阶段：stopGame() 留下无法取消的延迟 reset，退役时需隔离其世界
-            retireArena(arenaId, arena, retiredState);
+            retireArena(arenaId, arena);
         }
         // 两条分支共用：退役后该竞技场的映射条目必须清掉（离线玩家不走 removePlayer）
         purgePlayerArenaMapping(arenaId);
@@ -566,14 +565,16 @@ public class MultiArenaManager {
      *
      * <p>{@code ArenaInstance.scheduleReset()} 的延迟任务没有可取消的句柄，实例移出
      * {@link #activeArenas} 后仍会触发一次完整重置（清怪/商店/村民/掉落物 + 地图回滚）。
-     * 隔离窗口 = 退役瞬间仍可能排队的「结算倒计时」+「延迟 reset」的最大耗时，
-     * 窗口结束前同世界的新实例不会被创建（启用请求留在队列里自动重试）。</p>
+     * 隔离窗口 = 那次延迟 reset 的最大耗时 + 2 秒余量，窗口结束前同世界的新实例不会被创建
+     * （启用请求留在队列里自动重试）。</p>
      *
-     * @param retiredState 退役前的 {@link GameState}（必须在 {@code stopGame()} 之前取得）；
-     *                     现在只用于日志与将来的分支，不影响隔离窗口长度（见
-     *                     {@link #computeRetireGraceSeconds}）
+     * <p>本方法刻意<b>不</b>接收退役前的 {@link GameState}：两个入口（{@link #disableArena}
+     * / {@link #stopArena}）都在此之前先 {@code arena.stopGame()}，而 {@code stopGame()} 的第一步
+     * 就是 {@code cancelEndSequence()}，所以退役时不可能还有活跃的结算倒计时——窗口长度与
+     * 退役时的状态无关。旧实现按 VICTORY/DEFEAT 多留一份
+     * {@code defeat-countdown-seconds}，那段时间没有任何排队的重置任务。</p>
      */
-    private void retireArena(String arenaId, ArenaInstance arena, GameState retiredState) {
+    private void retireArena(String arenaId, ArenaInstance arena) {
         // fix-critical D2 纵深防御：退役瞬间就把不在线的成员摘干净。
         // stopGame() 的踢人循环走 ArenaInstance#getPlayers()（只返回在线玩家），
         // 离线成员会一直留在实例的 players 集合里；等到延迟 reset 时若该玩家恰好重登，
@@ -588,7 +589,7 @@ public class MultiArenaManager {
         }
 
         String worldName = arena.getWorldName();
-        int graceSeconds = computeRetireGraceSeconds(retiredState);
+        int graceSeconds = computeRetireGraceSeconds();
         retiredArenas.put(arenaId, new RetiredArena(arena, worldName, graceSeconds));
         ensureRetiredCleanupTaskRunning();
         plugin.getLogger().info("Arena " + arenaId + " retired: world " + worldName
@@ -605,11 +606,9 @@ public class MultiArenaManager {
      * 排在它后面。旧实现给 VICTORY/DEFEAT 额外加一份 {@code defeat-countdown-seconds}，
      * 那段时间没有任何排队的重置任务，只是白白延长世界隔离（玩家多等几十秒才能重开）。</p>
      *
-     * <p>{@code retiredState} 参数因此不再影响结果，但保留签名：调用方取它的时机
-     * （{@code stopGame()} 之前）本身就是一条需要说明的约束，将来若真的出现
-     * 「退役时仍留着活跃 end sequence」的入口，就在此处按状态分支。</p>
+     * <p>窗口只有 {@code settings.arena-reset-delay} 一项，见 {@link #retireArena} 的说明。</p>
      */
-    private int computeRetireGraceSeconds(GameState retiredState) {
+    private int computeRetireGraceSeconds() {
         return definitionManager.getArenaResetDelaySeconds() + 2;
     }
 
