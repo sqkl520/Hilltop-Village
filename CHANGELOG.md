@@ -60,6 +60,9 @@
 - **【N16】`StatsManager.top()` 对非正 limit 返回空列表**：旧行为经 `subList(0, negative)` 抛 `IllegalArgumentException`，让一个纯展示路径有可能把命令打成异常。现 `limit <= 0` 直接返回 `List.of()`。**新增测试**：`StatsManagerTest.topWithNonPositiveLimitIsEmpty`（0 与 -1 两个边界，旧实现下两条都会抛），本项 +1 项
 - **【L20】`WaveManager.relocateStuckMobsToPlayers` 的 null 守卫与判据对齐**：`if (mob == null || !mob.isValid()) { activeMobs.remove(mob); }` 在 `ConcurrentHashMap.newKeySet()` 上 `remove(null)` 会抛 NPE —— 分支本身不可达（key set 拒 null、九个 add 点都传活实体），但写法与判据矛盾。现 null 直接 `continue`，只有非 null 的失效实体才出列
 - **【L21】`WaveManager.nearestPlayer` 补 javadoc，不改行为**：审计明确指出「返回 null 会是回归」，故保留「循环未命中时返回播种值 `players.get(0)`」这个刻意的救援语义，只把前置条件（列表非空）与「为什么这是期望值」写进 javadoc —— 否则下一个读到这里的人会把它当 bug「修」掉
+### Changed（2026-11-24 — 仓库迁移）
+
+- **仓库迁到组织 `DreamSkySoapyWater`，全部自引用链接同步更新**：`README.md` / `README-EN.md`（构建徽章、Release 徽章、License 徽章、`gh release download --repo` 示例、Star History 三处）、`SECURITY.md` / `SECURITY-EN.md`（报漏洞链接）、`.github/ISSUE_TEMPLATE/config.yml`（安全公告与文档目录入口）、`NOTICE`（PolyForm 的 Required Notice 两处）共 6 个文件 20 处。**徽章与 Star History 不能靠旧地址重定向**：GitHub 的重定向只对浏览器与 git 生效，`shields.io` 与 `star-history` 的 API 各自独立取数，继续写旧路径会长期显示空数据或旧数据
 
 ### Added（2026-11-23 — PlaceholderAPI 集成）
 
@@ -69,6 +72,7 @@
 - **「装了 PAPI」不等于「能解析」**：PAPI 对未注册的 expansion 标识符**原样返回**输入串，所以装了 PAPI 却没装 UserPrefix 时 `%UserPrefix_prefix%` 会原封不动回到结果里。残留按「返回值仍含 `%identifier%` 形状」判定，命中则**剔除**（只删这一种形状，`100%` 这类正常文本不受影响）并告警，**绝不退回原文** —— 原文里就是那个占位符，退回等于什么都没做
 - **告警按 `(来源文本, token)` 去重**：这段代码跑在每条刷新周期的渲染路径上，不去重的话一个没装 UserPrefix 的服会每帧刷一条同样的 WARN，把控制台冲满、反而掩盖真正的问题。文案指向解法（「注册这个占位符的插件没装」）而不是现象
 - **无占位符时完全不调用 PAPI**：`resolve` 先扫 `%` 再决定，出厂 `messages.yml` 一个 `%` 都没有，所以默认部署下 PAPI 一次都不会被调到
+- **侧边栏标题也过 PAPI**：首版只解析了侧边栏**正文行**与头/尾，`scoreboard.title` 走的另一条路径漏掉了 —— 标题里写占位符会原样显示。现在 `show()` 与增量刷新两处都过 `PlaceholderResolver`。这是文档核对时发现的：当时已写成「标题不支持 PAPI」的已知限制，但既然本版就是做 PAPI 集成，留一个「同一个功能里的字段一半支持一半不支持」对运维更糟
 - **测试**：新增 `PlaceholderResolverTest` 10 项（无 PAPI 时逐字原样返回且不告警 / `100%` 不被误伤 / null 与空串不抛 / 只剔除占位符形状 / 同一文本重复渲染只告警一次 / 不同 token 各报一次 / 无残留不告警）；两个变异已实测 —— 去掉去重会让「只告警一次」变红（1 → 5），跳过剔除会让「只剔占位符形状」变红（裸露的 `%UserPrefix_prefix%` 到达客户端）。**未覆盖**：PAPI 在场且解析成功的分支，本测试环境装不了真的 PlaceholderAPI，已在 commit 中如实说明
 - **`display.yml` 注释块**补 PAPI 一节：哪些字段支持、两种上下文玩家的区别、只装 PAPI 不足以解析 `%UserPrefix_prefix%`（必须另装 UserPrefix）、以及残留占位符的**实际**处置方式（剔除 + 告警，而不是原样发出）
 

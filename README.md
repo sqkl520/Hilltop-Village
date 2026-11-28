@@ -4,15 +4,15 @@
 
 **面向 Paper 服务器的合作 PvE 塔防插件** —— 多名玩家共同守护村民与能量节点，抵御逐波增强的怪物。与常见的竞技类小游戏插件不同，它主打**合作**：没有对抗队伍，输赢取决于全队能否一起撑过全部波次。
 
-[![build](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml/badge.svg)](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml)
-[![release](https://img.shields.io/github/v/release/sqkl520/Minecraft-server-plugin-Hilltop-Defense?include_prereleases&label=release)](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/releases)
-[![license](https://img.shields.io/github/license/sqkl520/Minecraft-server-plugin-Hilltop-Defense?label=license)](LICENSE)
+[![build](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml/badge.svg)](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/actions/workflows/build.yml)
+[![release](https://img.shields.io/github/v/release/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense?include_prereleases&label=release)](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/releases)
+[![license](https://img.shields.io/github/license/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense?label=license)](LICENSE)
 
 ## 快速开始
 
 ```bash
 # 1. 下载最新 JAR（或从 Releases 页面取）
-gh release download --repo sqkl520/Minecraft-server-plugin-Hilltop-Defense \
+gh release download --repo DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense \
     --pattern "*SNAPSHOT*.jar" --dir plugins/
 
 # 2. 服务器要求：Paper 1.21.4+ / Java 21，放进 plugins/ 后重启
@@ -525,7 +525,15 @@ scoreboard:
 
 Tab 栏也会显示本场信息：头/尾按上下文（大厅 / 对局 / 观战）分别渲染，玩家名按状态着色（存活 / 阵亡待复活 / 观战 / 管理员），并自动分带排序——存活的在前、阵亡的次之、观战者在后。
 
-布局同样在 `display.yml` 的 `tab:` 段配置。若你已经在用别的插件管 Tab，把 `tab.enabled` 设为 `false`，或用 `tab.contexts.lobby/arena/spectator` 单独交出某个上下文的控制权——关掉后本插件会主动把名字与排序复位成客户端默认，不会和别的插件抢。
+布局同样在 `display.yml` 的 `tab:` 段配置。若你已经在用别的插件管 Tab，请按「要让出的是哪一块」选开关，两个开关的语义并不相同：
+
+- **只让出头/尾**（最常见，尤其是群组服代理侧跑 TAB）：设 `tab.header-footer-mode: never`。本插件停止写表头/表尾，并**把此前发过的擦一次**；名字与分带排序仍由本插件管理（代理侧 TAB 在 Velocity 上会覆盖 `UPDATE_DISPLAY_NAME`，两边设名字不会打架）。
+- **整个 tab 都交出去**：设 `tab.enabled: false`。名字、分带排序、头/尾一起停。注意它**刻意不擦除**已发出的头/尾——只清缓存不再发包，所以刚关掉的那一刻玩家可能还留着一块冻结的旧表头。要真正清干净请改用 `header-footer-mode: never`。
+- **只让出某一个上下文**：用 `tab.contexts.lobby/arena/spectator` 单独交出大厅 / 对局 / 观战其中一个。关掉后该上下文的名字与排序会复位成客户端默认，头/尾也会擦一次。
+
+`header-footer-mode` 有三个值：`auto`（出厂）、`always`、`never`。`auto` 的行为取决于子服上有没有 **TAB-Bridge**（子服侧的后端插件）：检测到就让渡头/尾，检测不到就照常发——所以单机服上 `auto` 恒等于 `always`，不用代理的部署无需改配置。**群组服代理侧跑 TAB 时 `auto` 已经替你让渡了**，你不需要为此装 PlaceholderAPI 或 UserPrefix，那两个只影响「前缀能不能被解析成文本」，不影响「谁在管头/尾」。反过来说，若你确认代理侧 TAB 的 header/footer 已经用 `%server%` 条件关掉、想让本插件自己发，把它改成 `always` 即可。
+
+若要让 `messages.yml` 里的文本（包括 `display.yml` 各行指向的 i18n 键值）支持 PlaceholderAPI 占位符——例如把玩家名前缀配成 `%UserPrefix_prefix%%player%`——装 PlaceholderAPI 即可，本插件会在渲染前解析。注意**只装 PAPI 不足以**让 `%UserPrefix_prefix%` 工作——那是 UserPrefix 插件注册的扩展，必须在同一台子服上另装 UserPrefix；PAPI 对未注册的扩展会原样返回，本插件会把这种残留占位符剔除并在控制台告警一次（不会把裸 `%xxx%` 发到客户端）。
 
 ### 统计与排行榜
 
@@ -843,6 +851,8 @@ language: "zh"    # zh / en
 - Paper 1.21.4+
 - Java 21
 - ItemsAdder（可选，用于自定义物品/怪物模型）
+- TAB-Bridge（可选，群组服子服侧装；装了就代表「代理侧可能在用 TAB」，`tab.header-footer-mode: auto` 据此让渡头/尾）
+- PlaceholderAPI（可选，装了之后 `display.yml` / `messages.yml` 的文本可写 PAPI 占位符）
 
 ## 构建
 
@@ -890,8 +900,8 @@ JAR 文件将生成在 `target/` 目录。
 
 <a href="https://www.star-history.com/?repos=sqkl520%2FMinecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=sqkl520/Minecraft-server-plugin-Hilltop-Defense&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=sqkl520/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=sqkl520/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense&type=date&legend=top-left" />
  </picture>
 </a>

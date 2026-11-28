@@ -11,7 +11,7 @@
 
 1. **GitHub 私密安全公告**（推荐）——
    在本仓库的
-   [Security → Report a vulnerability](https://github.com/sqkl520/Minecraft-server-plugin-Hilltop-Defense/security/advisories/new)
+   [Security → Report a vulnerability](https://github.com/DreamSkySoapyWater/Minecraft-server-plugin-Hilltop-Defense/security/advisories/new)
    提交。在补丁版本发布之前，报告、讨论与最终修复都会保持私密。
 2. **电子邮件** —— `sqkl520soap@gmail.com`，主题行请包含 `[Hilltop Village security]`，
    适用于无法使用 GitHub 安全公告的情况。
