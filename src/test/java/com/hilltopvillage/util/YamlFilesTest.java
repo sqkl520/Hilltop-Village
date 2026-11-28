@@ -608,6 +608,14 @@ class YamlFilesTest {
         assertOk(DisplayConfigLoader.validator(), "tab:\n  enabled: false\n");
     }
 
+    @Test
+    @DisplayName("D14：出厂 display.yml 零告警 —— 否则每次升级都会在日志里刷一条假警告")
+    void shippedDisplayTemplateIsSilentForItsOwnValidator() throws IOException {
+        YamlConfiguration shipped = parse(readResource("/display.yml"));
+        assertNull(DisplayConfigLoader.validator().apply(shipped),
+                "出厂模板必须零告警：哨兵与解析器现在共用同一份键集，模板里的每个键都该被认出来");
+    }
+
     // ---------------------------------------------------------------- 写盘
 
     @Test

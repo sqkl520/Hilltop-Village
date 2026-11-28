@@ -13,7 +13,7 @@
 > 全量审计的**批 1**：`CF9` + `CF1` + `CF12` + `D14` + `CF11` + `CF2` + `D17` + `L66`。
 > 全报告唯一一条能把整台服务器一次启动打成「无任何可用竞技场 + 全部配置只读 + 拒绝从模板重建」
 > 的路径，且不可自愈。八条同源，必须同一个 commit：它们共用 `YamlFiles.Status`、`quarantine()`
-> 与调用方的 `usable` 语义。测试套件 1037 → 1047 项（Failures 0 / Errors 0 / Skipped 1）。
+> 与调用方的 `usable` 语义。测试套件 1037 → 1048 项（Failures 0 / Errors 0 / Skipped 1）。
 > **行为变更（运维可见）**：一批手写配置文件不再被隔离，改为「照常生效 + 一条 WARNING」。
 
 - **【CF9】`arenasValidator` 不再把「富竞技场后面跟一个只写 `world` 的竞技场」判成截断**：管理员按仓库自带文档给第二个竞技场写 `arena2: {world: hilltop_arena2}` 是完全合法的部署写法（`ArenaManager.validationFailure` 明写「`core` 缺失合法 = 未部署」），旧实现却报 `arena 'arena2' has only [world] — looks like a truncated write` 并 `Files.move` 把整份 `arenas.yml` 改名成 `arenas.yml.corrupt.<stamp>` —— 结果是 0 个竞技场可用、闸门只读、`initSettingsFile` 因「文件缺失 + 有 `.corrupt`」拒绝从模板重建，恢复时只把文件改名回去还会被同一形状再隔离一次（必须改文件结构才能出环）。判别前提「`world` 永远不会是插件写入的第一个键」只对**插件写入**成立，而该校验器同样跑在手写文件上。现该形状与「空竞技场段」一律降为 WARNING（文件照用照写），由 `ArenaManager.load` 已有的逐竞技场 `Skipping invalid arena definition ...` 路径处理。真正该 fatal 的只剩「顶层没有 `arenas` 段」
