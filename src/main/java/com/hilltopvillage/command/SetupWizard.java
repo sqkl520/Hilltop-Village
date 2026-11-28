@@ -1104,10 +1104,11 @@ public class SetupWizard implements Listener {
                 player.sendMessage(lang.getFor(player, "setup.shop-set-in-game"));
             }
         }
-        // 若玩家还开着向导 GUI（如预览后 goto 8），会话即将移除、界面点击将不再生效 —— 顺手关掉
-        if (player.getOpenInventory().getTitle() != null) {
-            player.closeInventory();
-        }
+        // 若玩家还开着向导 GUI（如预览后 goto 8），会话即将移除、界面点击将不再生效 —— 顺手关掉。
+        // 这里的 closeInventory() 是**无条件**的：InventoryView#getTitle() 标了 @NotNull（且已废弃），
+        // 旧写法 `if (getTitle() != null)` 那个守卫永远为真、等于没写，读起来却像「只关向导 GUI」。
+        // 关掉玩家别的界面在此是可接受代价：本方法在部署完成的收尾路径上，玩家刚走完向导。
+        player.closeInventory();
         String msg = lang.getFor(player, "setup.done");
         player.sendMessage(LegacyComponentSerializer.legacySection().deserialize(msg));
         // 引导断点修复：完成横幅后必须先说清「部署完成 ≠ 已加入本场」——
@@ -1656,9 +1657,9 @@ public class SetupWizard implements Listener {
                 autoSave(player);
                 // 会话结束：清掉第 5 步的村民预览实体（玩家此刻还在竞技场世界，可正常解析世界）
                 clearVillagerPreviews(player);
-                if (player.getOpenInventory().getTitle() != null) {
-                    player.closeInventory();
-                }
+                // 无条件关闭当前界面：getTitle() 标了 @NotNull，旧守卫 `!= null` 恒真、等于没写。
+                // 详见 finishDeployment 里同款注释。
+                player.closeInventory();
                 // 必须走「离开竞技场」流程：否则玩家人在大厅、插件仍认为他在竞技场中，
                 // 后续 /hilltop join 会被 already-in-arena 拦住
                 if (plugin.getMultiArenaManager().isInArena(player)) {

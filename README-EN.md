@@ -280,7 +280,7 @@ Go to the **arena world** (see Phase 2.5) and run:
 
 > **Redoing an earlier step**: `/hilltop setup goto <step>` (1-8) jumps back to any step to redo it.
 
-> **Particle color guide**: every location preview uses a colored beam + spiral, one color per location type — player spawn=**green**, mob spawn=**red**, energy node=**blue**, protected villager=**yellow**, shop=**gold**. This applies to the Step 3 manager GUIs, the Step 4 node GUI, the Step 5 villager GUI, the Step 6 shop button, `/hilltop deploy showparticles`, and the Shift+Left-click preview in the arena management GUI (`/hilltop manage`).
+> **Particle color guide**: every location preview uses a colored beam + spiral, one color per location type — player spawn=**green**, mob spawn=**red**, energy node=**blue**, protected villager=**yellow**, shop=**gold**. This applies to the Step 3 manager GUIs, the Step 4 node GUI, the Step 5 villager GUI, the Step 6 shop button, and the Shift+Left-click preview in the arena management GUI (`/hilltop manage`). **Exception**: the `/hilltop deploy showparticles` command draws **player spawn points only** (green); use the matching [Show particles] button in the wizard for the other four types.
 
 **The three key concepts**
 
@@ -566,7 +566,7 @@ Players wait in the lobby after joining the server and enter an arena via `/hill
 
 - **Back to the lobby**: `/hilltop lobby`, or the two equivalent shortcuts **`/hub`** and **`/lobby`** (no permission needed, available to every player; arguments and behaviour are identical to `/hilltop lobby`, including `/lobby setspawn`)
 - **Lobby protection**: block break/place, damage, hunger, weather, item drops and container interaction are all blocked **inside the lobby world**
-- **Build mode**: admins can run `/hilltop build` to temporarily lift lobby protection for maintenance (run again to disable)
+- **Build mode**: admins can run `/hilltop build` to temporarily lift lobby protection for maintenance (run again to disable). **Lobby world only** — running it from another world (while not already in build mode) is refused with `build.not-in-lobby`
 - **Void protection**: falling out of the lobby world teleports you back to the lobby spawn
 - Lobby world and spawn are configured under `lobby.world` / `lobby.spawn` in `arenas.yml`
 - **Setting the lobby spawn**: an admin standing in the lobby world can run `/hilltop lobby setspawn` to save their current position (including facing) as the lobby spawn in `arenas.yml` — it **takes effect immediately**: new logins, lobby respawns and `/hilltop lobby` all use the new point, no restart needed
@@ -609,7 +609,7 @@ Players wait in the lobby after joining the server and enter an arena via `/hill
 | `/hilltop reloadconfig` | Reload game configs (game-settings.yml + monsters-config.yml + messages.yml + arenas.yml definitions) (Admin) | ✅ |
 | `/hilltop shop reload` | Reload villager shop config (Admin) | ✅ |
 | `/hilltop shop give <player> [amount]` | Give shop currency (Energy Crystals; default 1, max 6400) to an online player (Admin; works in any world, including the lobby) | ✅ |
-| `/hilltop build` | Toggle lobby build mode (Admin, for lobby maintenance) | ❌ |
+| `/hilltop build` | Toggle lobby build mode (Admin, for lobby maintenance; lobby world only) | ❌ |
 | `/hilltop tps` | TPS/MSPT diagnostics (Admin) | ✅ |
 
 ### Deploy Sub-commands (`/hilltop deploy`)

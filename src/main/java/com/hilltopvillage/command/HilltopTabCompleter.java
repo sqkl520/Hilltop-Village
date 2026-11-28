@@ -151,7 +151,11 @@ public class HilltopTabCompleter implements TabCompleter {
         if (args.length == 2 && args[0].equalsIgnoreCase("setup") && sender.hasPermission("hilltopvillage.admin")) {
             List<String> completions = new ArrayList<>();
             String input = args[1].toLowerCase(Locale.ROOT);
-            for (String sub : Arrays.asList("confirm-world", "confirm-core", "addspawn", "overview", "spawngui", "spawns-done",
+            // 这份列表必须覆盖 SetupWizard 的 switch 里每一个 case：漏一个就表现为
+            // 「按钮/文档里有，Tab 里敲不出来」。confirm-waiting 就曾长期缺席
+            // （向导第 2 步的按钮与 :1335 的分支都存在），补上后与向导同步。
+            for (String sub : Arrays.asList("confirm-world", "confirm-core", "confirm-waiting",
+                    "addspawn", "overview", "spawngui", "spawns-done",
                     "addmobspawn", "mobspawngui",
                     "addnode", "nodesgui", "show-particles",
                     "confirm-nodes", "rescan", "villagers-done", "confirm-shop", "showshopparticles", "clear-shop",

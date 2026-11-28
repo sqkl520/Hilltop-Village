@@ -153,10 +153,10 @@ public class CommandsDocumentGenerator {
 
         md.append("### `/hilltop help`\n\n");
         md.append("- **功能**: 查看命令帮助。\n");
-        md.append("- **权限**: `hilltopvillage.admin`\n");
+        md.append("- **权限**: 无（所有玩家可用；管理段按权限裁剪）。\n");
         md.append("- **参数**: 无。\n");
         md.append("- **使用示例**: `/hilltop help`\n");
-        md.append("- **注意事项**: 管理员专用，显示所有可用命令及简要说明。\n\n");
+        md.append("- **注意事项**: 列出所有可用命令及简要说明。展示内容按执行者权限裁剪——普通玩家只看到玩家命令，管理员（`hilltopvillage.admin`）额外看到管理段。\n\n");
 
         md.append("### `/hilltop lang <en|zh>`\n\n");
         md.append("- **功能**: 切换插件语言显示。\n");
@@ -209,7 +209,7 @@ public class CommandsDocumentGenerator {
         md.append("- **权限**: `hilltopvillage.admin`\n");
         md.append("- **参数**: 无。\n");
         md.append("- **使用示例**: `/hilltop build`\n");
-        md.append("- **注意事项**: 开启后临时解除大厅保护，用于整修大厅；再次执行关闭。仅限玩家使用。\n\n");
+        md.append("- **注意事项**: 开启后临时解除大厅保护，用于整修大厅；再次执行关闭。**仅大厅世界可用**——不在大厅世界（且当前未处于建造模式）执行会收到 `build.not-in-lobby` 提示并被拒绝。仅限玩家使用。\n\n");
 
         md.append("### `/hilltop tps`\n\n");
         md.append("- **功能**: TPS / MSPT 诊断。\n");
@@ -265,7 +265,7 @@ public class CommandsDocumentGenerator {
         md.append("- **权限**: `hilltopvillage.admin`\n");
         md.append("- **参数**: 无。\n");
         md.append("- **使用示例**: `/hilltop deploy showparticles`\n");
-        md.append("- **注意事项**: 粒子为彩色光柱 + 环绕螺旋，五类点位各有专属颜色（玩家出生点=绿、怪物刷怪点=红、能量节点=蓝、村民=黄、商店=金）。重复执行会重置计时。\n\n");
+        md.append("- **注意事项**: 只展示**玩家出生点**（绿色光柱 + 环绕螺旋），不涉及怪物刷怪点 / 节点 / 村民 / 商店。无出生点时会提示 `particles.no-spawnpoints` 且不产生任何粒子。重复执行会重置计时。其它点位类型的粒子预览请用 `/hilltop setup` 各步骤里的 [显示粒子] 按钮。\n\n");
 
         md.append("### `/hilltop deploy clearspawns`\n\n");
         md.append("- **功能**: 清除所有玩家出生点（需二次确认）。\n");
@@ -443,7 +443,7 @@ public class CommandsDocumentGenerator {
         md.append("## 权限节点\n\n");
         md.append("| 权限节点 | 说明 |\n");
         md.append("|---|---|\n");
-        md.append("| `hilltopvillage.admin` | 管理员权限，包含 start/stop/deploy/help/reloadconfig/enable/disable/arenas/hammer/fireball/build/tps/wave 等 |\n");
+        md.append("| `hilltopvillage.admin` | 管理员权限，包含 start/stop/deploy/reloadconfig/enable/disable/arenas/hammer/fireball/build/tps/wave 等（`help` 不在其列：所有玩家可用，内容按权限裁剪） |\n");
         md.append("| `hilltopvillage.config.admin` | 配置中心管理员权限，包含 config 主命令 |\n");
         md.append("| `hilltopvillage.config.rules` | 游戏规则配置权限 |\n");
         md.append("| `hilltopvillage.config.items` | 锤子与物品参数配置权限 |\n");
@@ -459,7 +459,7 @@ public class CommandsDocumentGenerator {
         // 暗示它负责注册节点——照链操作会得到 0 节点 + 0 村民的可开局场
         md.append("3. **部署流程**: 建议直接运行 `/hilltop setup` 向导完成部署（8 步引导，含节点 / 村民 / 商店三个必填项）。手动命令顺序：`setcore → addspawn → addmobspawn → addvillager → setshop → start`（节点请在向导第 4 步添加；`reloadnodes` 仅重读 nodes.yml，不扫描地图）。\n");
         md.append("4. **配置保存**: 使用 GUI 关闭菜单时配置会自动保存，`/hilltop reloadconfig` 用于手动重载外部编辑的配置。\n");
-        md.append("5. **粒子展示**: `/hilltop deploy showparticles` 仅展示当前已设置的玩家出生点对应粒子。若没有出生点则不会有任何效果。\n");
+        md.append("5. **粒子展示**: `/hilltop deploy showparticles` 只画当前已设置的**玩家出生点**（绿色）；没有任何出生点时会提示 `particles.no-spawnpoints`，不产生粒子。其它点位类型的粒子预览在 `/hilltop setup` 向导各步骤的 [显示粒子] 按钮里。\n");
         md.append("6. **多语言**: 使用 `/hilltop lang <en|zh>` 切换语言。所有消息文本可在 `plugins/HilltopVillage/messages.yml` 中自定义编辑。\n");
 
         final String content = md.toString();

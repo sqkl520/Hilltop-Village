@@ -210,6 +210,10 @@ public class StatsManager {
      * 现改为按所请求榜单的字段判零，落盘过正值的玩家必然出现在自己的榜上。</p>
      */
     public List<Map.Entry<UUID, PlayerStats>> top(StatType type, int limit) {
+        // 非正 limit 直接返回空列表：调用方传 0 是「不要任何条数」这个意思，
+        // 而 subList(0, negative) 会抛 IllegalArgumentException（旧行为），
+        // 让一个纯展示路径有可能把命令打成异常。
+        if (limit <= 0) return List.of();
         List<Map.Entry<UUID, PlayerStats>> list = new ArrayList<>(cache.entrySet());
         list.removeIf(entry -> type.value(entry.getValue()) <= 0);
         list.sort((a, b) -> type.descending().compare(a.getValue(), b.getValue()));
