@@ -67,7 +67,11 @@ public interface IArena {
 
     /**
      * Add a player to this arena.
-     * Teleports player to lobby/spawn, gives starting items.
+     * Teleports the player to the arena's waiting area and switches them to adventure mode.
+     *
+     * <p><b>起始物品不在这里发</b>：开局时才由 {@code onGameStart()} 换上 starter-kit
+     * （等待期玩家仍是空手）。{@code addPlayer} 一侧只做背包快照（交给
+     * {@code PlayerGoodsManager}）与传送/游戏模式，不发放任何物品。</p>
      *
      * @return true if joined successfully, false if arena is full/disabled
      */
@@ -75,7 +79,15 @@ public interface IArena {
 
     /**
      * Remove a player from this arena.
-     * Teleports player back to server spawn, clears inventory.
+     * Teleports the player to the <b>lobby spawn</b> (server-wide waiting area, not the arena's
+     * own waiting area), restores their saved inventory/exp/vitals, and switches them back to
+     * survival.
+     *
+     * <p><b>背包只在「无快照」时才清空</b>：正常路径走 {@code PlayerGoodsManager.restore()}
+     * 归还快照，绝不动玩家自己的物品。只有快照缺失且离场瞬间确实处于对局中
+     * （STARTING / RUNNING / WAVE_INTERMISSION，见
+     * {@code ArenaInstance.shouldClearInventoryOnMissingSnapshot}）时，才把背包视为
+     * 「带出了游戏物品」而清空——结算/重置窗口的幽灵成员不会被清。</p>
      *
      * @param player player to remove
      */
@@ -125,7 +137,11 @@ public interface IArena {
 
     /**
      * Lobby spawn point (where players wait before game starts).
-     * If null, uses first spawn point.
+     *
+     * <p>实现返回的是<b>本竞技场在 arenas.yml 里配置的等待区</b>；未单独配置时跟随 core
+     * （{@code ArenaDefinition} 构造期已回退），两者都没有（未部署）时返回 {@code null}。
+     * <b>不会</b>回退到 {@link #getSpawnPoints()} 的第一个出生点——出生点是开局传送目标，
+     * 与等待区是两个不同用途的坐标。</p>
      */
     Location getLobbySpawn();
 
@@ -158,8 +174,13 @@ public interface IArena {
     boolean isAvailable();
 
     /**
-     * 竞技场是否已完成部署（至少配置了 1 个怪物生成点）。
-     * 未部署的竞技场不应出现在可选列表中，也不允许开局。
+     * 竞技场是否已完成部署。
+     *
+     * <p><b>合取实际退化为「至少 1 个玩家出生点」</b>：实现是
+     * {@code hasSpawnPoints() && hasEffectiveMobSpawnPoints()}，而后者在玩家出生点非空时
+     * 恒为真（旧存档双用回退：独立怪物刷怪点为空就用玩家出生点刷怪）。因此只要有一个玩家
+     * 出生点，即使没配独立刷怪点也会被判为已部署——这是刻意保留的兼容语义，不是漏判。
+     * 未部署的竞技场不应出现在可选列表中，也不允许开局。</p>
      */
     boolean isDeployed();
 

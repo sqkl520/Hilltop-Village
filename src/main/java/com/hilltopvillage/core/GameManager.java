@@ -632,7 +632,9 @@ public class GameManager {
         broadcastI18n(victory ? "game-victory" : "game-defeat");
 
         // 刷怪批次被中途取消时不会触发 onComplete 回调（见 WaveManager#cancelSpawnTask），
-        // 标志会残留为 true 并让下一次清波判定永久短路；所有终止路径都经过本方法，在此统一复位。
+        // 标志会残留为 true 并让下一次清波判定永久短路。三个终止入口
+        // （endGame / stopGame / haltGame）各自复位一次 —— 原注释声称「所有终止路径都经过本方法」，
+        // 对 stopGame / haltGame 而言是假的（它们直接清怪、不经这里）。
         waveSpawning = false;
 
         if (waveCheckTask != null) {
@@ -657,6 +659,10 @@ public class GameManager {
         state = GameState.WAITING;
         settlementPhase = false;
         currentWave = 0;
+        // 与 endGame / haltGame 同款复位：本方法同样会 clearAllMobs 中断刷怪批次，
+        // 批次回调因此不会执行，不复位就会把「仍在刷怪」的假象带进下一局
+        // （startNextWave 虽会覆盖，但 reset 路径到下一局之间有一个窗口）。
+        waveSpawning = false;
         if (waveCheckTask != null) {
             waveCheckTask.cancel();
             waveCheckTask = null;
@@ -701,6 +707,9 @@ public class GameManager {
     public void haltGame() {
         // P2-13：进入结算期窗口（状态刻意不变，见字段注释）。重复调用幂等。
         settlementPhase = true;
+        // 与 endGame / stopGame 同款复位：末尾的 clearAllMobs 会中断刷怪批次，
+        // onComplete 回调不再执行，标志必须在此手工归零，否则清波判定会永久短路。
+        waveSpawning = false;
         if (waveCheckTask != null) {
             waveCheckTask.cancel();
             waveCheckTask = null;
@@ -807,8 +816,19 @@ public class GameManager {
         return configManager;
     }
 
+    /**
+     * 本局核心位置（防御性拷贝）；<b>尚未部署核心时返回 {@code null}</b>。
+     *
+     * <p><b>为什么必须空安全：</b>arena 持有的实例由启用队列构造，构造前已拒绝未部署核心，
+     * 因此「core 非 null」只对这一条构造路径成立。{@code SetupWizard.createDeploymentContext}
+     * 会用 {@code definition.getCore()}（可能为 null）直接 new 一个 GameManager 做部署期读取，
+     * 此时 {@code coreLocation} 就是 null。旧实现是 {@code coreLocation.clone()}，
+     * 在这条路径上会在方法内部抛 NPE —— 调用方三个 {@code if (core != null)} 守卫因此全是死的
+     * （守卫永远等不到 null，异常在取值的瞬间就已经抛出）。现在按「null = 未部署」如实返回，
+     * 调用方的判空才真正生效。</p>
+     */
     public Location getCoreLocation() {
-        return coreLocation.clone();
+        return coreLocation == null ? null : coreLocation.clone();
     }
 
     public World getGameWorld() {

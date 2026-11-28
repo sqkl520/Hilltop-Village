@@ -52,8 +52,23 @@ public final class PlayerGoodsManager {
      * 而合并收益不变 —— 没有理由留长窗口。</p>
      */
     private static final long SAVE_DEBOUNCE_TICKS = 1L;
-    /** 玩家背包容量（getContents() 的固定长度） */
-    private static final int INVENTORY_SIZE = 36;
+    /**
+     * 落盘时 {@code contents} 段的固定长度 = 主背包 36 格（<b>不含</b>盔甲与副手）。
+     *
+     * <p><b>不要把它当成 {@code getContents()} 的长度：</b>{@code PlayerInventory#getContents()}
+     * 返回的是 36 + 4 盔甲 + 1 副手 = 41 格，两者不是同一个东西。旧名 {@code INVENTORY_SIZE}
+     * 与注释「getContents() 的固定长度」正是这个误会的来源。此处的 36 只用于两件事：
+     * ① {@link #writeItems} 只序列化主背包段、盔甲与副手各写自己的键；②
+     * {@link #readItems} 按 36 截断重建主背包。</p>
+     *
+     * <p><b>load 侧依赖 restore 的三写顺序（载荷性的，别调）：</b>{@code readItems} 读到的是
+     * 只含 36 格的数组，直接 {@code setContents(array36)} 会把 36..40 号槽（盔甲 + 副手）
+     * 一并清空。{@link #restore} 因此刻意按
+     * {@code setContents → setArmorContents → setItemInOffHand} 的顺序三次写入——
+     * 前一次清掉的盔甲与副手由后两次补回。若把顺序改成「先盔甲后 contents」，
+     * 玩家每次离场都会丢盔甲与副手。</p>
+     */
+    private static final int STORAGE_CONTENTS_SIZE = 36;
     /** 盔甲槽位数量（头盔/胸甲/护腿/靴子） */
     private static final int ARMOR_SIZE = 4;
 
@@ -187,6 +202,9 @@ public final class PlayerGoodsManager {
 
         clearInventory(player);
 
+        // 三写顺序是载荷性的：snapshot.contents 只有 36 格（主背包），
+        // setContents 会把 36..40（盔甲 + 副手）一并清掉，必须靠后两次写补回。
+        // 详见 STORAGE_CONTENTS_SIZE 的 javadoc，别调顺序。
         if (snapshot.contents != null) {
             player.getInventory().setContents(snapshot.contents);
         }
@@ -278,7 +296,7 @@ public final class PlayerGoodsManager {
                 Snapshot snapshot = new Snapshot();
                 snapshot.playerName = section.getString("player-name", "");
 
-                snapshot.contents = readItems(section, "contents", INVENTORY_SIZE);
+                snapshot.contents = readItems(section, "contents", STORAGE_CONTENTS_SIZE);
                 snapshot.armor = readItems(section, "armor", ARMOR_SIZE);
 
                 snapshot.offHand = section.getItemStack("off-hand");
