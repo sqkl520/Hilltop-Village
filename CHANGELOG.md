@@ -8,6 +8,25 @@
 > 与 PlaceholderAPI 集成；另有若干运维可见的提示改进。
 > 测试套件 991 → 1036 项（Failures 0 / Errors 0 / Skipped 1）。
 
+### Fixed（2026-11-29 — 全量审计批 2：村民账本原子重写 + villager-health 归一化，4 项）
+
+> 全量审计的**批 2**：`M3` + `M4` + `M19` + `M20`。前三条被报告定为「必须一次做完，
+> 否则会留下更糟的洞」——它们不是三处独立缺陷，而是**同一个根因的三张脸**：村民账本按
+> 实体对象身份记账（`List<Villager>` + `contains`），存活判定用瞬时有效性（`isValid()`）。
+> 只修其中任意一条都会让另外两条的症状从「漏判」变成「错判」。因此本批是一次性把账本换成
+> `Map<UUID, Location>`、存活数只读账本、只在真实 `EntityDeathEvent` 上递减，再补
+> `spawnAll` 预载区块与 `EntitiesLoadEvent` 接管。`M20` 独立但同批（同一个生成链的下游）。
+> 测试套件 1048 → 1059 项（Failures 0 / Errors 0 / Skipped 1）。
+> **行为变更（玩家可见）**：侧边栏与 Tab 上的村民存活数在区块卸载期间不再偏低
+> （旧实现会把「暂时看不见的村民」算成死的）；村民也**不再**会因为「其它村民所在区块未加载」
+> 而被误判为全灭 —— 这是修复，但显示口径确实变了。
+
+- **【M3】村民账本改按 UUID 记账，区块重载后依旧认得出自己的村民**：旧账本是 `List<Villager>` + `contains`，而 `CraftEntity.equals` 比较底层 NMS 实体引用、`CraftVillager` 不覆写 `equals/hashCode`，于是区块 unload→load 产生的**新对象**让 `contains` 直接 miss——`handleVillagerDamage` 不再取消伤害（村民连玩家的剑与自然伤害都吃，白名单形同虚设），`handleVillagerDeath` 直接 `return`（死亡不记账 → 「村民全灭即失败」这条判负永远不触发）。现账本为 `Map<UUID, Location>`：key 跨重载稳定，value 只是「把这具实体找回来」的线索（见 M19）。伤害白名单、阵亡记账、孤儿清理三处判据全部改为按 UUID
+- **【M4】`getAliveCount()` 改为只读账本，不再探测实体瞬时有效性**：旧实现逐个 `isValid() && !isDead()`，而区块未加载时两者**同时**为假 → 存活数偏低（记分板 `ArenaScoreboard` 与 TabList 显示错误），更糟的是 `handleVillagerDeath` 会在其它村民处于未加载区块时算出 0 → 村民全都好好活着却立刻 `triggerDefeat("defeat-villagers-dead")`。现账本**只**在真实 `EntityDeathEvent` 上递减，取不到实体一律视为「未知」并推定存活——审计报告点名的硬约束「绝不能让『全未知』满足 alive==0」与「只在真实死亡事件递减」是同一枚硬币的两面
+- **【M19】`spawnAll` 预载区块 + 清理前先让实体可见 + `EntitiesLoadEvent` 接管，堵死跨局泄漏与重复生成**：旧 `clearAll` 只删 `isValid()` 的村民却**无条件** `villagers.clear()`——未加载区块里的村民既没被 `remove()`、引用也一并丢掉；而 `setPersistent(true)` / `setRemoveWhenFarAway(false)` 让孤儿永存，下一局 `spawnAll` 又在同坐标生成一只 → 重复累积，且孤儿对 `contains` 不可见（既不保护也不计数，却能被杀）。现 `spawnAll` 先对每个部署坐标 `getChunkAt` 强制加载，再清账本、再扫残留，并自带清理（调用方不再需要记着先调 `cleanupOrphans()`）；`clearAll` 对每只村民按 UUID 取回实体、取不到就先按账本坐标重载再取，仍然取不到时打 WARNING 说明「这 N 只没能 remove」，而不是静默丢弃；新增 `GlobalListener#onVillagersLoad` 按 PDC 标记在**每一次**区块加载时应用「标记 + 不在账本 = 残留」的判据。残留一律清除而**不**补登记进账本——补登记会让上一局的鬼变成这一局的分母，全灭判定反而永远达不成
+- **【M19 附带】单只村民生成失败不再中止整批，分母按实际生成数计**：旧实现里 `spawnAll` 中途抛异常时 `deployedTotal` 停在 0，而账本里已经有村民——「存活 2 / 总数 0」，全灭判定跟着失效。现每只单独 try/catch 并记 SEVERE（点名坐标），`deployedTotal` 取实际生成成功的数量：少生成一只时若仍按计划数计，存活数永远到不了 0
+- **【M20】`villager-health` 在读盘两侧归一化 + 生成侧再守一道**：邻键（wave-timeout / victory-waves / repair-cost / explode-damage）都有归一化 helper，只有它是裸 `getDouble`。`villager-health: .nan`（SnakeYAML 把 `.nan` 解析成 `Double.NaN`；第三方工具写入的空值同样走到这里）一路流进 `Attribute#setBaseValue` 与 `setHealth`，而 **`Math.max(1.0, NaN)` 仍是 NaN**，`CraftLivingEntity#setHealth` 的范围检查 `d >= 0 && d <= getMaxHealth()` 对 NaN 恒为假 → 抛 IAE → `spawnAll()` 半途中止。现 `ConfigManager#normalizeVillagerHealth` 拒绝非有限值（NaN 退回出厂默认 20，而不是夹到下限 1 —— 那会把村民变成一击必死）、其余夹到 `1..1000`；`loadFromFile` 与 `mergeExternalChanges` **两条**读盘路径都走它（只修一条，「手改文件后 reloadconfig」就是一条绕过归一化的侧门），归一化改动值同样登记 `loadTimeNormalizationPending` 以便落盘；`VillagerSystem` 生成侧再守一道，防的是绕过读盘、直接改坏 `GameConfig` 的调用方
+
 ### Fixed（2026-11-29 — 全量审计批 1：YAML 网关与校验器集群，8 项）
 
 > 全量审计的**批 1**：`CF9` + `CF1` + `CF12` + `D14` + `CF11` + `CF2` + `D17` + `L66`。

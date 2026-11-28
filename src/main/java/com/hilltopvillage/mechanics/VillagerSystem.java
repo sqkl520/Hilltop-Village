@@ -195,8 +195,9 @@ public class VillagerSystem {
 
         for (Location location : positions) {
             if (location == null || location.getWorld() == null) continue;
+            Villager villager = null;
             try {
-                Villager villager = (Villager) location.getWorld()
+                villager = (Villager) location.getWorld()
                         .spawnEntity(location.clone().add(0.5, 0, 0.5), EntityType.VILLAGER);
                 configureVillager(villager, health);
                 villagers.put(villager.getUniqueId(), location.clone());
@@ -206,6 +207,12 @@ public class VillagerSystem {
                 // 记 SEVERE 让服主看得见，跳过这一只继续生成其余的。
                 plugin.getLogger().log(Level.SEVERE, "Failed to spawn a villager at " + location
                         + " in arena " + gameManager.getArenaId() + "; skipping this one", perVillager);
+                // 实体此时已经生成成功（异常发生在配置阶段），但它没进账本、也没走完
+                // configureVillager —— 若标记恰好没打上，它就成了任何清理路径都找不到的孤儿。
+                // 这里显式回收：宁可少一只、由 deployedTotal 如实反映，也不留一只打不死的鬼。
+                if (villager != null) {
+                    villager.remove();
+                }
             }
         }
 
