@@ -189,11 +189,51 @@ public final class YamlFiles {
         }
         if (verdict != null && verdict.severity() == Verdict.Severity.WARNING) {
             // 合法但非典型：文件照用、照写，只留一条可诊断的 WARNING（不隔离 = 不惩罚手写文件）
-            logger.warning(file.getName() + ": " + verdict.detail()
-                    + " — the file is legal and will be used as-is (nothing was renamed)");
+            warnLegalButUntypical(file, verdict.detail(), logger);
             return new Loaded(yaml, Status.OK_WITH_WARNING, verdict.detail());
         }
         return new Loaded(yaml, Status.OK, null);
+    }
+
+    /**
+     * 「合法但非典型」的 WARNING 只对该文件打<b>一次</b>（W1-A）。
+     *
+     * <p><b>为什么不能每次 load() 都打：</b>这条 WARNING 是给管理员看「你这份文件形状不常见」的
+     * 一次性诊断，而不是「又发生了一次事件」。但 {@code load()} 会被高频复用到写路径上——
+     * {@link YamlFileGate#load()} 无条件调它，而闸门的 {@code load()} 挂在每一条 admin / 部署写盘前
+     * （{@code AdminDeployManager} 的 saveSpawnPoints / saveShopNpcLocation / 旧版迁移、
+     * {@code ArenaAdminService} 的删点 / 删村 / 删节点、{@code ArenaManager.load}）。
+     * 于是「富竞技场后面跟一个只写 world 的竞技场」这种 CF9 明确要求<b>长期容忍</b>的合法形状，
+     * 会在向导的每一次点击、每一次部署保存时各刷一条一模一样的 WARNING —— 日志被自己的诊断灌满，
+     * 而 CHANGELOG 承诺的是「一条 WARNING」。</p>
+     *
+     * <p>闸门自己的 {@code warned} AtomicBoolean 只护住「拒写提示」这一条路径，护不住本方法，
+     * 所以判重必须落在这里：以<b>绝对路径 + 告警内容</b>为键，内容变了（管理员改了文件形状，
+     * 或换了一种非典型形态）才重新告警。条数以「进程内出现过的不同文件 × 不同内容」为界，
+     * 配置文件的种类是有限的常量集合，不构成泄漏。刻意<b>不</b>在
+     * {@code /hilltop reloadconfig} 里清空它：管理员要的是「文件现在什么样」，而答案没变时
+     * 再刷一遍同样的字只是噪音。</p>
+     */
+    private static final java.util.Map<String, String> WARNED_UNTYPICAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 见 {@link #WARNED_UNTYPICAL}：同一文件同一内容只告警一次。 */
+    private static void warnLegalButUntypical(File file, String detail, Logger logger) {
+        String key = file.getAbsolutePath();
+        if (detail.equals(WARNED_UNTYPICAL.put(key, detail))) {
+            return;                       // 同样的形态已经说过一次了
+        }
+        logger.warning(file.getName() + ": " + detail
+                + " — the file is legal and will be used as-is (nothing was renamed)");
+    }
+
+    /**
+     * 清空「合法但非典型只告警一次」的去重表。
+     *
+     * <p>仅供测试使用：生产路径没有任何理由忘记它——去重的语义正是「本进程内说过就不再说」。
+     * 测试需要从干净状态验证「第一次告警、第二次静默」时才调。</p>
+     */
+    public static void resetWarningDedupe() {
+        WARNED_UNTYPICAL.clear();
     }
 
     /**

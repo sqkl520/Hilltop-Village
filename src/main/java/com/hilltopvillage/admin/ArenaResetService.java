@@ -337,13 +337,24 @@ public final class ArenaResetService {
 
         // 5. 一次落盘删除该世界在 nodes.yml 的全部条目（世界未加载也能做）
         File dataFolder = plugin.getDataFolder();
-        // 5a. 先确认 nodes.yml 本身可读（CF15 的第 2 条断言，也是 AD2 的那条「不可验证就别动手」）。
-        //     readNodesForWorld 对「文件不可用」返回**空列表**，与「这个世界本来就没有节点」在返回值上
-        //     完全一样，于是旧实现的消歧条件 expectedNodes>0 && removedNodes==0 在它专为的那个场景里
-        //     恒为假（0 > 0 不成立）：nodes.yml 坏掉时重置会照常往下走，抹掉内存节点、删掉部署数据、
-        //     报一次全绿，而节点条目还留在磁盘上。这里用同一套哨兵先探一次，不可读就明确中止并把
-        //     step 记为 nodes —— 「我读不到」与「确实没有」必须分开报。
         File nodesFile = new File(dataFolder, "nodes.yml");
+        // 5a. AD2：「nodes 账本可不可核实」必须从 nodes.yml **实际是怎么变成不可读的**反推，
+        //     而不是从它此刻长什么样反推。
+        //
+        //     真实的失效链只有一条：YamlFiles.load 解析失败 / 哨兵判 fatal → quarantine() 调
+        //     Files.move 把它改名成 nodes.yml.corrupt.<时间戳>。也就是说，
+        //     ——文件不可读之后，nodes.yml **根本不存在**。
+        //     旧实现的守卫写成 `if (nodesFile.exists()) { probe... }`，于是它恰好在它要防的那个
+        //     场景里为假：文件已被隔离改名 ⇒ 跳过预检 ⇒ readNodesForWorld 见「文件不存在」返回空
+        //     列表（与「本来就没有节点」同形）⇒ expectedNodes=0，`expectedNodes > 0` 恒假 ⇒
+        //     照常清内存节点、清部署数据、报一次全绿。修复必须补上「不存在」这一支，并且要能区分
+        //     「从未部署」（合法，可以继续）与「被隔离过」（不可核实，必须中止）。
+        //
+        //     可用的观测事实有两个，都是本进程自己留下的、不依赖去猜磁盘：
+        //     ① NodeSystem.isNodesReadOnly(nodesFile)：任一读入口判定过该文件不可用（静态集合，
+        //        NodeSystem 全部写入口共享）；② YamlFiles.hasQuarantinedCopy(nodesFile)：磁盘上
+        //        确有 .corrupt.<时间戳> 现场（覆盖「上一次进程隔离、本进程还没读过」的情形）。
+        //     两者任一为真 ⇒ 节点条目不可核实 ⇒ 中止并把 step 记为 nodes。
         if (nodesFile.exists()) {
             YamlFiles.Loaded probe = YamlFiles.load(nodesFile, YamlFiles.nodesValidator(), plugin.getLogger());
             if (!probe.usable()) {
@@ -352,6 +363,18 @@ public final class ArenaResetService {
                         false, false, onDone);
                 return;
             }
+        } else if (NodeSystem.isNodesReadOnly(nodesFile) || YamlFiles.hasQuarantinedCopy(nodesFile)) {
+            // 文件不存在 + 隔离痕迹 = 被 quarantine 改名走了，不是「从未部署」。
+            // 此刻内存里的节点表可能是最后一份好数据，重置会把它连同部署数据一起抹掉。
+            java.io.File newest = YamlFiles.newestQuarantinedCopy(nodesFile);
+            String hint = newest == null
+                    ? "its quarantined copy is no longer on disk"
+                    : "the quarantined copy is " + newest.getName()
+                            + " — restore it to nodes.yml (or write 'nodes: []' if you really want zero nodes)"
+                            + " and run /hilltop reloadconfig before resetting";
+            abort(ctx, "nodes", "nodes.yml was quarantined after a failed read, so the node entries for this world"
+                    + " cannot be verified or cleared; " + hint, false, false, onDone);
+            return;
         }
         List<Location> nodeBackup = NodeSystem.readNodesForWorld(dataFolder, world);
         int expectedNodes = nodeBackup.size();
@@ -367,8 +390,21 @@ public final class ArenaResetService {
         // 6. 内存一致：退役实例的节点表仍持有这些节点，清掉并幂等重写一次 nodes.yml
         // ⚠️ 必须在第 5 步成功之后：本步的 clearAllNodes 会无条件把内存清空并重写 nodes.yml，
         //    若第 5 步因写盘失败中止，这里再清一次就会让「内存已删、磁盘还在」的节点彻底消失。
+        //
+        //    AD2 的第二处：本步的返回值以前被丢弃（clearAllNodes 只返回 int），于是在「第 5 步
+        //    顺利删干净、这一路的只读降级却拦下重写」这种组合下，重置仍会报一次全绿。现在它返回
+        //    ClearResult，落盘失败就按 nodes 步骤中止。内存删除本身不可逆，但**部署数据还没动**，
+        //    中止后可恢复（第 8 步才是不可逆的那一步）。
         NodeSystem liveNodes = live == null ? null : live.getNodeSystem();
-        if (liveNodes != null) liveNodes.clearAllNodes();
+        if (liveNodes != null) {
+            NodeSystem.ClearResult cleared = liveNodes.clearAllNodes();
+            if (!cleared.diskCleared()) {
+                abort(ctx, "nodes", "nodes.yml write was refused or failed while clearing the in-memory node table"
+                                + " (" + cleared.removed() + " node(s) dropped in memory, disk NOT updated)",
+                        false, false, onDone);
+                return;
+            }
+        }
 
         // 7. 商店 NPC：第 8 步只会删掉 arenas.yml 里的位置（= 下次不再生成），
         //    已经站在世界里的村民实体不会因此消失，且它带 PDC 标记、右键仍能打开商店。

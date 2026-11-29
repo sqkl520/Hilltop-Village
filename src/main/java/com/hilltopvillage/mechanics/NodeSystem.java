@@ -40,6 +40,23 @@ public class NodeSystem {
     }
 
     /**
+     * 该文件是否已被本进程判为不可读（{@link #NODES_READ_ONLY} 命中）。
+     *
+     * <p><b>为什么必须是公开的：</b>AD2 —— {@code ArenaResetService} 的「重置竞技场」在动手前
+     * 必须能回答「这个世界的节点账本现在可核实吗」。只判 {@code nodes.yml 存在}不够：
+     * {@code YamlFiles.load} 判定文件不可用时的处置是 {@code Files.move} 改名成
+     * {@code nodes.yml.corrupt.<时间戳>}，所以<b>隔离之后文件根本不存在</b>——
+     * 文件缺失恰恰是「刚被隔离」的最主要形态，不是「从未部署」。本方法是那条降级结论的
+     * 唯一权威来源（静态写入口与实例读入口共享同一份集合），比再去猜磁盘形状可靠。</p>
+     *
+     * @param nodesFile 目标文件（通常是 {@code new File(dataFolder, "nodes.yml")}）
+     * @return true = 本进程内某次读盘已判定该文件不可用，写入口会拒绝写入
+     */
+    public static boolean isNodesReadOnly(File nodesFile) {
+        return nodesFile != null && NODES_READ_ONLY.contains(nodesFile.getAbsolutePath());
+    }
+
+    /**
      * 清除 nodes.yml 的只读降级标记（仅供 {@code /hilltop reloadconfig} 调用）。
      *
      * <p><b>这是全局行为：</b>{@link #NODES_READ_ONLY} 是静态集合（静态写入口 {@link #writeNodes} /
@@ -379,19 +396,41 @@ public class NodeSystem {
      * <p>批量清除不走 {@link #removeNode(Location)} 的逐个删除路径：后者每次都会完整读写一遍
      * nodes.yml，N 个节点就是 N 次文件写。这里整体失效并清空内存后只落盘一次。</p>
      *
-     * @return 被清除的节点数
+     * <p><b>为什么返回值必须带「是否落盘成功」：</b>旧实现返回 {@code int} 并把
+     * {@code saveNodesToConfig(...)} 的 boolean 直接丢掉。调用方（{@code ArenaResetService} 的第 6 步）
+     * 因此只能看到「内存清掉了几个」，看不到「磁盘上还在」——AD2 的「报一次全绿」有一半就是从这里来的：
+     * 内存清了、磁盘没清，重置照样往下走。清空内存是不可逆的，调用方必须在拿到 false 时
+     * 有办法中止/告警，所以结果必须以数据形式交出去，而不是只写一行日志。</p>
+     *
+     * @return 被清除的节点数 + 这次落盘是否成功
      */
-    public int clearAllNodes() {
+    public ClearResult clearAllNodes() {
         // 必须趁 nodes 还没被清空时解析世界名：世界未加载时该兜底依赖已注册节点
         Set<String> arenaWorlds = resolveArenaWorldNames();
         int removed = nodes.size();
         invalidateAndClearNodes();
-        if (arenaWorlds.isEmpty()) {
+        boolean worldKnown = !arenaWorlds.isEmpty();
+        if (!worldKnown) {
             gameManager.getPlugin().getLogger().warning(
                     "Cannot determine this arena's world (world not loaded and no registered nodes); existing node entries in nodes.yml were kept");
         }
-        saveNodesToConfig(arenaWorlds);
-        return removed;
+        // 世界名不可用时 saveNodesToConfig 不会删除任何旧条目 —— 磁盘上的条目因此「还在」，
+        // 这与写盘失败在调用方眼里必须是同一件事：不可验证/未清干净。
+        boolean saved = saveNodesToConfig(arenaWorlds);
+        return new ClearResult(removed, saved && worldKnown);
+    }
+
+    /**
+     * {@link #clearAllNodes()} 的结果。
+     *
+     * @param removed 从内存摘掉的节点数（无论磁盘是否清干净，内存删除都已发生且不回滚）
+     * @param saved   true = nodes.yml 上属于本竞技场世界的条目也已清空；false = 内存已清但磁盘未清
+     */
+    public record ClearResult(int removed, boolean saved) {
+        /** 方便调用方写 {@code if (!result.saved())} 的语义化别名。 */
+        public boolean diskCleared() {
+            return saved;
+        }
     }
 
     /**
@@ -488,8 +527,11 @@ public class NodeSystem {
 
         YamlFiles.Loaded loaded = YamlFiles.load(nodesFile, YamlFiles.nodesValidator(), staticLogger());
         if (!loaded.usable()) {
-            // 不可用 → 锁成只读并返回空列表。调用方（ArenaResetService）会得到 0，
-            // 随后 expectedNodes>0 && removedNodes==0 的消歧分支会把重置判为失败，不会误报成功。
+            // 不可用 → 锁成只读并返回空列表。
+            // ⚠️ 这个返回值和「这个世界本来就没有节点」在形状上完全一样（都是空列表），
+            //    所以调用方**不能**用 `size() > 0` 之类的判据来区分两者（AD2 的原缺陷正是如此：
+            //    `expectedNodes > 0 && removedNodes == 0` 在文件不可用时恒为假）。
+            //    需要「不可验证就别动手」的调用方必须先用 {@link #isNodesReadOnly(File)} 探一次。
             NODES_READ_ONLY.add(nodesFile.getAbsolutePath());
             return locations;
         }

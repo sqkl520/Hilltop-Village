@@ -178,6 +178,18 @@ public abstract class MockBukkitTestBase {
     }
 
     /**
+     * 清掉 {@code YamlFiles} 的「合法但非典型只告警一次」表（W1-A）。
+     *
+     * <p>那张表是静态的（按绝对路径 + 告警内容去重），因此会跨测试残留。而临时 dataFolder
+     * 每条用例都不同、内容也常常不同，绝大多数情况天然不冲突；但「同一条用例内连读两次」
+     * 与「同一条路径上换了内容再读」正是判重逻辑本身要区分的东西，测试必须能从干净状态起跑。
+     * 需要断言「第一次告警、第二次静默」的用例在开头调本方法即可。</p>
+     */
+    protected void resetYamlWarningDedupe() {
+        com.hilltopvillage.util.YamlFiles.resetWarningDedupe();
+    }
+
+    /**
      * 内存日志捕获器。行格式固定为 {@code LEVEL|message}，便于用
      * {@code contains("WARNING|...")} 断言。
      *

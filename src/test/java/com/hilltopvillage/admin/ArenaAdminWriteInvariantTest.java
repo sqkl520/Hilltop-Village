@@ -2,7 +2,9 @@ package com.hilltopvillage.admin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -29,7 +31,9 @@ import com.hilltopvillage.admin.ArenaResetService.Outcome;
 import com.hilltopvillage.admin.gui.ArenaManageGUI;
 import com.hilltopvillage.arena.ArenaInstance;
 import com.hilltopvillage.arena.MultiArenaManager;
+import com.hilltopvillage.mechanics.NodeSystem;
 import com.hilltopvillage.testsupport.MockBukkitTestBase;
+import com.hilltopvillage.util.YamlFiles;
 
 /**
  * CF15 —— admin 写盘接缝的三条回归（A1 的「无测试之门」）。
@@ -45,9 +49,11 @@ import com.hilltopvillage.testsupport.MockBukkitTestBase;
  * <ol>
  *   <li><b>删点 → 下一次 enable 可见</b>（A1 的正面回归）。真实 registry、真实启用队列。
  *       今天删掉任何一处修复都会在这一条上变红。</li>
- *   <li><b>nodes.yml 不可读 → 重置必须报 nodes 步骤失败</b>（AD2 的消歧分支）。
+ *   <li><b>nodes.yml 被隔离 → 重置必须报 nodes 步骤失败</b>（AD2 的消歧分支）。
  *       报告点名该分支「在它专为的那个场景里永不触发」，因为
- *       {@code readNodesForWorld} 对不可用文件返回空列表，而消歧条件是 {@code expectedNodes > 0}。</li>
+ *       {@code readNodesForWorld} 对不可用文件返回空列表，而消歧条件是 {@code expectedNodes > 0}。
+ *       本类的夹具刻意先让真实读路径把文件隔离掉（{@code Files.move} 之后文件不再存在），
+ *       再调 reset —— 这才是生产里 reset 那一刻的真实磁盘形态。</li>
  *   <li><b>参数页四字段合并不互相覆盖</b>（GUI 的 {@code applyParam}）。改 min-players 不得
  *       把 max-players / victory-waves / wave-interval 一起写回旧值。</li>
  * </ol>
@@ -164,19 +170,57 @@ class ArenaAdminWriteInvariantTest extends MockBukkitTestBase {
 
     // ================================================================ ② AD2
 
+    /**
+     * <b>AD2 的真实前置条件：nodes.yml 已经被 quarantine 改名走了。</b>
+     *
+     * <p>这是本类<b>唯一</b>允许构造 AD2 场景的方式，因为它是生产里唯一存在的方式：
+     * {@code YamlFiles.load} 判定文件不可用时的动作是 {@code Files.move} 到
+     * {@code nodes.yml.corrupt.<时间戳>}，所以「不可读」在磁盘上的形态<b>就是「文件不存在」</b>。</p>
+     *
+     * <p><b>旧版这条测试测的是什么（以及为什么它是假绿）：</b>它写了一份「只有空白」的
+     * nodes.yml 然后直接调 reset —— 但生产里那份文件在 reset 之前就已经被某个读入口隔离掉、
+     * 从数据目录里消失了。也就是说旧断言「节点文件存在且为空」这个前置条件，生产代码<b>永远</b>
+     * 不可能在 reset 那一刻看到。于是被测的守卫 {@code if (nodesFile.exists()) {...}} 在生产里恒为假、
+     * 在这条测试里恒为真 —— 测试绿着，缺陷活着。这正是「写测试去迎合实现」的典型形态。</p>
+     *
+     * <p>现在的前置条件由<b>真实读路径</b>制造（先让 {@code NodeSystem.readNodesForWorld} 撞上一次坏文件，
+     * 它会真的把文件隔离成带时间戳的副本），并且额外断言「文件确实不在了」——
+     * 如果将来隔离改成不移动文件，这里会先红，提醒作者重新推导 AD2。</p>
+     */
     @Nested
-    @DisplayName("② nodes.yml 不可读 → 重置报 nodes 步骤失败，不谎报全绿")
+    @DisplayName("② nodes.yml 被隔离后 → 重置报 nodes 步骤失败，不谎报全绿")
     class UnreadableNodesAbortsTheReset {
 
-        @Test
-        @DisplayName("★ nodes.yml 被隔离时 Outcome.failStep == nodes")
-        void quarantinedNodesFailsTheReset() throws IOException {
-            writeArenasYml(1, 1);
-
-            // nodes.yml 存在但内容为空 → 与生产相同的 SUSPECT → 隔离 → 不可用
+        /**
+         * 制造 AD2 的真实前置：nodes.yml 因不可读被隔离，文件从数据目录消失。
+         *
+         * @return 隔离产物（{@code nodes.yml.corrupt.<时间戳>}）
+         */
+        private File quarantineNodesYml() throws IOException {
             Path nodes = nodesFile().toPath();
             Files.createDirectories(nodes.getParent());
+            // 空文件 = YamlFiles 判 SUSPECT 的形态（"file is empty or has no YAML document"）。
             Files.writeString(nodes, "   \n");
+
+            // 走真实读入口：它会调 YamlFiles.load → 判不可用 → Files.move 改名 → 记入只读集合。
+            // 刻意不用 NodeSystem.clearReadOnlyGates()：那会把我们刚建立的证据擦掉。
+            assertEquals(List.of(), NodeSystem.readNodesForWorld(plugin.getDataFolder(), WORLD_NAME),
+                    "前置条件：不可读的文件读出来必须是空列表（AD2 的原始混淆点就是它）");
+
+            assertFalse(nodesFile().exists(),
+                    "★ 前置条件：quarantine 是 Files.move —— 隔离之后 nodes.yml 不能再存在于数据目录。"
+                            + "若这条不成立，说明隔离实现变了（改成原地保留？），AD2 的守卫必须重新推导");
+            File quarantined = YamlFiles.newestQuarantinedCopy(nodesFile());
+            assertNotNull(quarantined,
+                    "★ 前置条件：磁盘上必须留下带时间戳的隔离现场（recovery hint 指向的就是它）");
+            return quarantined;
+        }
+
+        @Test
+        @DisplayName("★ nodes.yml 被隔离（文件已不存在）时 Outcome.failStep == nodes，且不碰部署数据")
+        void quarantinedNodesFailsTheReset() throws IOException {
+            writeArenasYml(1, 1);
+            quarantineNodesYml();
 
             AtomicReference<Outcome> captured = new AtomicReference<>();
             plugin.getArenaResetService().reset(ARENA_ID, captured::set);
@@ -184,11 +228,41 @@ class ArenaAdminWriteInvariantTest extends MockBukkitTestBase {
             Outcome outcome = captured.get();
             assertNotNull(outcome, "重置必须回调一次（同步或异步都算）");
             assertEquals("nodes", outcome.failStep(),
-                    "★ AD2：nodes.yml 读不到时不能继续往下清内存节点、删部署数据并报一次全绿。"
-                            + "旧实现的消歧条件 expectedNodes > 0 && removedNodes == 0 恒为假（读不到时"
-                            + " expectedNodes 就是 0），于是这个分支在它专为的场景里永不触发");
+                    "★ AD2：nodes.yml 已被隔离改名（= 文件不存在）时不能继续往下清内存节点、删部署数据"
+                            + "并报一次全绿。旧实现的守卫是 `if (nodesFile.exists())`——恰好在被隔离后为假，"
+                            + "于是预检被整段跳过；而 readNodesForWorld 对「不存在」返回空列表，"
+                            + "消歧条件 expectedNodes > 0 恒为假，重置一路绿灯走到底");
             assertFalse(outcome.dataCleared(),
                     "中止发生在第 8 步之前 —— 部署数据不得被清掉，否则 core 丢了还得重新部署");
+            assertTrue(arenasFile().exists(), "arenas.yml 不该被这次中止触碰");
+            assertNotNull(arenaManager.getDefinitionManager().getArena(ARENA_ID),
+                    "★ 竞技场定义必须还在（部署数据一个字都没动）：否则管理员连「重新部署」的入口都丢了");
+        }
+
+        /**
+         * 对照 / 反面：nodes.yml <b>从未存在</b>（首次部署）时必须允许继续重置。
+         *
+         * <p>没有这一条，一个「干脆一遇到文件不存在就中止」的实现也能让上面的用例绿 ——
+         * 而那会把「从未部署过节点的竞技场」永久锁死，连重置都做不了。</p>
+         */
+        @Test
+        @DisplayName("对照：nodes.yml 从未存在（无隔离痕迹）→ 重置照常继续，不误判为不可读")
+        void absentNodesWithoutQuarantineDoesNotBlockTheReset() throws IOException {
+            writeArenasYml(1, 1);
+            assertFalse(nodesFile().exists(), "前置条件：本用例不写 nodes.yml");
+            assertNull(YamlFiles.newestQuarantinedCopy(nodesFile()),
+                    "前置条件：无隔离现场");
+            assertFalse(NodeSystem.isNodesReadOnly(nodesFile()),
+                    "前置条件：本进程没有判定过该文件不可读");
+
+            AtomicReference<Outcome> captured = new AtomicReference<>();
+            plugin.getArenaResetService().reset(ARENA_ID, captured::set);
+
+            Outcome outcome = captured.get();
+            assertNotNull(outcome, "重置必须回调一次");
+            assertNotEquals("nodes", outcome.failStep(),
+                    "★ 「从来没有 nodes.yml」是合法状态（首次部署 / 该图本来就没有节点），"
+                            + "不得与「被隔离」混为一谈。守卫必须靠隔离痕迹区分两者，而不是靠文件是否存在");
         }
     }
 
