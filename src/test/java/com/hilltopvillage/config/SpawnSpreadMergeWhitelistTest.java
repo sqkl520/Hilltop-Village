@@ -3,6 +3,7 @@ package com.hilltopvillage.config;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -192,32 +193,54 @@ class SpawnSpreadMergeWhitelistTest extends MockBukkitTestBase {
      *
      * <p><b>L66 的修复：</b>现在只有 {@code YamlFiles} 里那一份 {@code public static final}，
      * {@code ConfigManager} 的字段直接引用它。所以本用例的语义从「比对两份是否漂移」变成
-     * 「确认别名仍然指向同一个对象」——如果谁把 {@code ConfigManager} 那份改回自建
-     * {@code Set.of(...)}，这里会立刻红（集合值相等但对象不同，也比等到线上才发现好）。</p>
+     * 「确认别名仍然指向同一个对象」。</p>
+     *
+     * <p><b>W1-B（这条用例的前身是假绿）：</b>旧断言用 {@code assertEquals(yamlSide, configSide)}，
+     * 而 {@link java.util.Set} 的 {@code equals} 是<b>按内容</b>比较的 —— 把
+     * {@code ConfigManager.KNOWN_TOP_LEVEL_KEYS} 改回自己的 {@code Set.of(同样的 21 个字符串)}，
+     * 两份内容完全相同、相等性依然成立，用例照旧全绿，「只剩一份」这个被声称的回归网根本不存在。
+     * 真正能区分「别名」与「恰好等值的两个集合」的是<b>对象同一性</b>：别名必须
+     * {@code ==}，而不是 {@code equals}。下面的 {@code assertSame} 就是那条判据。</p>
+     *
+     * <p>刻意<b>同时</b>保留内容断言：同一性只能证明「指向同一对象」，而如果有人把
+     * {@code YamlFiles} 那份删空（空集合也是「同一对象」），同一性仍成立而清单已经失去意义。
+     * 两条一起才是完整的守卫。</p>
      *
      * <p>用反射而不是直接引用：两个字段都还是 {@code private static final}，读它们不需要为
      * 测试放宽可见性（本仓库已有同款先例：{@code ArenaResetServiceTest} 读私有 {@code inFlight}）。</p>
      */
     @Test
-    @DisplayName("L66：已知顶层键清单只剩一份，ConfigManager 的字段是 YamlFiles 那份的别名")
-    void knownTopLevelKeyListsStayInSync() throws Exception {
-        Set<?> configSide = readStaticSet(ConfigManager.class, "KNOWN_TOP_LEVEL_KEYS");
-        Set<?> yamlSide = readStaticSet(YamlFiles.class, "GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS");
+    @DisplayName("L66 / W1-B：ConfigManager 的清单是 YamlFiles 那份的**同一对象**（不是等值副本）")
+    void knownTopLevelKeyListsAreTheSameObjectNotACopy() throws Exception {
+        Object configSide = readStaticSet(ConfigManager.class, "KNOWN_TOP_LEVEL_KEYS");
+        Object yamlSide = readStaticSet(YamlFiles.class, "GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS");
 
         assertNotNull(configSide, "ConfigManager.KNOWN_TOP_LEVEL_KEYS 必须可反射读取");
-        assertTrue(configSide.size() >= 3,
+        assertTrue(((Set<?>) configSide).size() >= 3,
                 "清单不能为空/极小：它同时是 gameSettingsValidator 的告警基准与拼写告警的来源");
+
+        assertSame(yamlSide, configSide,
+                "★ W1-B：必须是**同一个对象**（别名），不是「恰等值的两个 Set」。"
+                        + "旧断言用 assertEquals 比内容，Set.equals 按内容比较 —— 把 ConfigManager 那份"
+                        + "改回自建 Set.of(同样的字符串) 仍然通过，于是 L66 声称的回归网形同虚设。"
+                        + "若这里是「内容相同但对象不同」，说明第二份字面量又回来了");
         assertEquals(yamlSide, configSide,
-                "两份已知顶层键清单漂移了。新顶层段只需加进 YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS，"
-                        + "ConfigManager 那份是别名，不该再出现第二份字面量");
+                "内容也必须一致：同一性单独无法发现「YamlFiles 那份被删空」这种退化");
     }
 
+    /**
+     * 按字段名反射取一个 {@code static final Set}，<b>返回原始对象</b>（不是副本）。
+     *
+     * <p>返回 {@code Object} 而不是 {@code Set<?>} 是刻意的：{@link org.junit.jupiter.api.Assertions#assertSame}
+     * 收 {@code Object}，用 {@code Set<?>} 也不影响，但把签名写宽能防止后来者顺手在方法里
+     * {@code Set.copyOf(...)} —— 那会让同一性断言永远为假，把守卫又变回假绿。</p>
+     */
     @SuppressWarnings("unchecked")
-    private static Set<?> readStaticSet(Class<?> owner, String fieldName) throws Exception {
+    private static Object readStaticSet(Class<?> owner, String fieldName) throws Exception {
         Field field = owner.getDeclaredField(fieldName);
         field.setAccessible(true);
         Object value = field.get(null);
         assertTrue(value instanceof Set, owner.getSimpleName() + "." + fieldName + " 应为 Set");
-        return (Set<?>) value;
+        return value;
     }
 }

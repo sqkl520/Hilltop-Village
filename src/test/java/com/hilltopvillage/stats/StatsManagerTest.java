@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import com.hilltopvillage.core.PlayerData;
 import com.hilltopvillage.testsupport.BareHost;
 import com.hilltopvillage.testsupport.MockBukkitTestBase;
+import com.hilltopvillage.util.YamlFiles;
 
 /**
  * {@link StatsManager} 的排行榜过滤、累加语义与落盘口径。
@@ -305,6 +306,61 @@ class StatsManagerTest extends MockBukkitTestBase {
         assertFalse(statsFile.exists(), "损坏文件应被移走");
         assertTrue(countQuarantineFiles(host) > 0,
                 "损坏现场应保留为 .corrupt");
+    }
+
+    /**
+     * <b>W1-C / CF11：SEVERE 里点名的隔离文件必须真的存在。</b>
+     *
+     * <p>缺陷原貌：两条 SEVERE 都打印 {@code FILE_NAME + ".corrupt"}，而
+     * {@code quarantineCorruptFile()} 走 {@code YamlFiles.quarantinedCopy}，真实落点永远是
+     * {@code <name>.corrupt.<yyyyMMdd-HHmmss-SSS>}。固定名<b>在任何代码路径下都不会被创建</b>：
+     * 管理员照着提示去数据目录找 {@code player-stats.yml.corrupt} 只会一无所获，而唯一正确的
+     * 补救（把带时间戳的那份复制回原名）反而没被传达。</p>
+     *
+     * <p>判别方式刻意选成「从日志里把文件名抠出来，再去磁盘上断言它存在」——
+     * 只断言「日志里有 .corrupt 字样」的话，旧的固定名同样能通过（它含 .corrupt）。
+     * 必须断言的是<b>那个确切的字符串</b>能被解析成一个真实文件。</p>
+     */
+    @Test
+    @DisplayName("★ W1-C：SEVERE 点名的隔离文件必须真实存在于数据目录（不是从不产生的固定名）")
+    void quarantineLogNamesAFileThatActuallyExists() throws Exception {
+        BareHost host = loadBareHost();
+        MockBukkitTestBase.LogCapture logs = attachLogCapture(host.getLogger());
+        File statsFile = new File(host.getDataFolder(), "player-stats.yml");
+        MockBukkitTestBase.TestPaths.write(statsFile, "players:\n  not-a-uuid:\n    name: [unclosed\n");
+
+        new StatsManager(host);
+
+        String severe = logs.lines().stream()
+                .filter(line -> line.startsWith("SEVERE|") && line.contains("could not be parsed"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("应有一条「解析失败」的 SEVERE；实际：" + logs.lines()));
+        String named = quarantineFileNameFrom(severe);
+        assertNotNull(named, "SEVERE 里必须点名隔离后的文件名；实际：" + severe);
+
+        File namedFile = new File(host.getDataFolder(), named);
+        assertTrue(namedFile.isFile(),
+                "★ W1-C：日志说「renamed to " + named + "」，但数据目录里没有这个文件。"
+                        + "旧实现打印的固定名 player-stats.yml.corrupt 正是这种从不产生的提示 —— "
+                        + "管理员按它去恢复只会一无所获。实际文件："
+                        + java.util.Arrays.toString(host.getDataFolder().list()));
+        assertEquals(named, YamlFiles.newestQuarantinedCopy(statsFile).getName(),
+                "提示里点名的必须是「最新一份隔离现场」——两者必须同一个名字，"
+                        + "否则管理员会在多份副本里挑错");
+    }
+
+    /** 从 {@code renamed to <name> (...)} 里抠出文件名；抠不到返回 null。 */
+    private static String quarantineFileNameFrom(String line) {
+        String marker = "renamed to ";
+        int start = line.indexOf(marker);
+        if (start < 0) return null;
+        start += marker.length();
+        int end = start;
+        while (end < line.length() && !Character.isWhitespace(line.charAt(end))
+                && line.charAt(end) != '(' && line.charAt(end) != ';') {
+            end++;
+        }
+        return end > start ? line.substring(start, end) : null;
     }
 
     // ---------------------------------------------------------------- 读盘容错

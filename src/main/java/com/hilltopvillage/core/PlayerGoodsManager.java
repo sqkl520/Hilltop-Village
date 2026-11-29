@@ -53,20 +53,29 @@ public final class PlayerGoodsManager {
      */
     private static final long SAVE_DEBOUNCE_TICKS = 1L;
     /**
-     * 落盘时 {@code contents} 段的固定长度 = 主背包 36 格（<b>不含</b>盔甲与副手）。
+     * 主背包段长度 = 36 格（<b>不含</b>盔甲与副手）。
      *
-     * <p><b>不要把它当成 {@code getContents()} 的长度：</b>{@code PlayerInventory#getContents()}
-     * 返回的是 36 + 4 盔甲 + 1 副手 = 41 格，两者不是同一个东西。旧名 {@code INVENTORY_SIZE}
-     * 与注释「getContents() 的固定长度」正是这个误会的来源。此处的 36 只用于两件事：
-     * ① {@link #writeItems} 只序列化主背包段、盔甲与副手各写自己的键；②
-     * {@link #readItems} 按 36 截断重建主背包。</p>
+     * <p><b>这不是 {@code getContents()} 的长度：</b>{@code PlayerInventory#getContents()} 返回
+     * 36 + 4 盔甲 + 1 副手 = <b>41</b> 格；{@code getStorageContents()} 才是那 36 格。
+     * 旧名 {@code INVENTORY_SIZE} 与注释「getContents() 的固定长度」正是这个误会的来源。</p>
      *
-     * <p><b>load 侧依赖 restore 的三写顺序（载荷性的，别调）：</b>{@code readItems} 读到的是
-     * 只含 36 格的数组，直接 {@code setContents(array36)} 会把 36..40 号槽（盔甲 + 副手）
-     * 一并清空。{@link #restore} 因此刻意按
-     * {@code setContents → setArmorContents → setItemInOffHand} 的顺序三次写入——
-     * 前一次清掉的盔甲与副手由后两次补回。若把顺序改成「先盔甲后 contents」，
-     * 玩家每次离场都会丢盔甲与副手。</p>
+     * <p><b>五处用途，写清各自为什么是 36/4/1：</b></p>
+     * <ol>
+     *   <li><b>save 侧</b>（{@code save()}）：{@code contents} 段现在取
+     *       {@code getStorageContents()} —— 恰好 36 格。旧实现取 {@code getContents()} 的 41 格，
+     *       于是 {@link #writeItems} 会把 36..39（盔甲）也写进 {@code contents} 段，
+     *       与紧随其后的 {@code armor} 段重复；更要紧的是读回来时 {@link #readItems} 按 36 截断，
+     *       <b>41 格被静默缩回 36 格</b>。重启后归还的物品因此只剩空盔甲；
+     *       只有「同一个进程内 save→restore」（内存快照未截断）才看不出问题。</li>
+     *   <li><b>{@code armor} 段</b>：固定 {@link #ARMOR_SIZE}（4）格 —— 头盔/胸甲/护腿/靴子。</li>
+     *   <li><b>副手</b>：单独一个 {@code off-hand} 键（不在任何数组里）。</li>
+     *   <li><b>读盘</b>（{@link #readItems}）：按 36 / 4 截断重建两个数组。</li>
+     *   <li><b>{@link #restore}</b>：<b>三写顺序是载荷性的（别调）：</b>
+     *       {@code setContents → setArmorContents → setItemInOffHand}。
+     *       {@code setContents(array36)} 会把 36..40 号槽（盔甲 + 副手）一并清空，
+     *       前一次清掉的盔甲与副手由后两次补回。若把顺序改成「先盔甲后 contents」，
+     *       玩家每次离场都会丢盔甲与副手。</li>
+     * </ol>
      */
     private static final int STORAGE_CONTENTS_SIZE = 36;
     /** 盔甲槽位数量（头盔/胸甲/护腿/靴子） */
@@ -160,7 +169,13 @@ public final class PlayerGoodsManager {
 
         Snapshot snapshot = new Snapshot();
         snapshot.playerName = player.getName();
-        snapshot.contents = player.getInventory().getContents().clone();
+        // L18：必须取 getStorageContents()（36 格），不能取 getContents()（41 格，含盔甲 4 + 副手 1）。
+        // 取 41 格会造成两处重复与一处静默截断：
+        //   ① writeItems 把 36..39 写进 contents 段，与 armor 段重复（磁盘上同一件盔甲存两份）；
+        //   ② readItems 按 STORAGE_CONTENTS_SIZE=36 截断，41 格被缩回 36 格 ——
+        //      盔甲与副手在这条路径上丢失（同一进程内 save→restore 走内存快照，看不出问题；
+        //      重启 / 崩溃后才显形）。
+        snapshot.contents = player.getInventory().getStorageContents().clone();
         snapshot.armor = player.getInventory().getArmorContents().clone();
         snapshot.offHand = player.getInventory().getItemInOffHand().clone();
         snapshot.exp = player.getExp();
@@ -205,6 +220,9 @@ public final class PlayerGoodsManager {
         // 三写顺序是载荷性的：snapshot.contents 只有 36 格（主背包），
         // setContents 会把 36..40（盔甲 + 副手）一并清掉，必须靠后两次写补回。
         // 详见 STORAGE_CONTENTS_SIZE 的 javadoc，别调顺序。
+        // L18：正因为 restore 依赖这个顺序「补回」被清掉的槽位，save 侧的 contents 必须是**真的**
+        // 只有 36 格（getStorageContents）。若它是 41 格，从磁盘读回来的那份（readItems 截断成 36）
+        // 会让这里的补回动作无米下锅 —— 盔甲与副手从此为空。
         if (snapshot.contents != null) {
             player.getInventory().setContents(snapshot.contents);
         }
@@ -277,9 +295,16 @@ public final class PlayerGoodsManager {
         } catch (Exception exception) {
             // fix5 M-12：隔离结果决定日志措辞——原实现在隔离可能失败时仍无条件宣称
             // “已重命名为 .corrupt”，与紧随的失败 warning 自相矛盾。
-            boolean quarantined = quarantineCorruptFile();
+            // W1-C / CF11：提示里的名字必须是 quarantineCorruptFile 真的会产生的那个——
+            // 它走 YamlFiles.quarantinedCopy → <name>.corrupt.<yyyyMMdd-HHmmss-SSS>。固定名
+            // FILE_NAME + ".corrupt" 在任何路径下都不会被创建，管理员按它去找只会一无所获。
+            String quarantinedName = quarantineCorruptFile();
             plugin.getLogger().log(Level.SEVERE, FILE_NAME + " could not be parsed, "
-                    + (quarantined ? "renamed to " + FILE_NAME + ".corrupt" : "quarantine failed (original file kept)")
+                    + (quarantinedName != null
+                            ? "renamed to " + quarantinedName
+                                    + " (copy the newest <name>.corrupt.<timestamp> back to " + FILE_NAME
+                                    + " to recover the snapshots)"
+                            : "quarantine failed (original file kept)")
                     + "; skipping load (starting with an empty snapshot set)", exception);
             return;
         }
@@ -340,18 +365,18 @@ public final class PlayerGoodsManager {
      * <p>现改为每次隔离各自留一份带时间戳的副本（{@link YamlFiles#quarantinedCopy}）。
      * 物品快照损坏会直接导致玩家物品异常，两份现场能帮助判断是写盘中断还是别的原因。</p>
      *
-     * @return 是否成功隔离
+     * @return 成功时返回<b>实际产生的文件名</b>（{@code <name>.corrupt.<时间戳>}）；失败返回 {@code null}
      */
-    private boolean quarantineCorruptFile() {
+    private String quarantineCorruptFile() {
         File corrupt = YamlFiles.quarantinedCopy(goodsFile);
         try {
             Files.move(goodsFile.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING);
             plugin.getLogger().warning("Damaged " + FILE_NAME + " renamed to " + corrupt.getName());
-            return true;
+            return corrupt.getName();
         } catch (IOException moveException) {
             plugin.getLogger().warning("Failed to quarantine damaged " + FILE_NAME + " (" + moveException.getMessage()
                     + "); skipping load, the next save will replace the file atomically");
-            return false;
+            return null;
         }
     }
 

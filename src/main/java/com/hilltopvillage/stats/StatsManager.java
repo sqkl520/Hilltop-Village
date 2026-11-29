@@ -367,10 +367,18 @@ public class StatsManager {
         //   两者的分界线是「文档里有没有内容」，不是「有没有 players」。
         YamlConfiguration yaml = new YamlConfiguration();
         if (raw.isBlank()) {
-            boolean quarantined = quarantineCorruptFile();
+            // W1-C / CF11：提示里的文件名必须是 quarantineCorruptFile 真的会产生的那个。
+            // 它走 YamlFiles.quarantinedCopy → <name>.corrupt.<yyyyMMdd-HHmmss-SSS>，
+            // 固定名 FILE_NAME + ".corrupt" 在任何代码路径下都不会被创建。管理员按旧提示去数据目录
+            // 找一个不存在的文件，唯一正确的补救步骤（把带时间戳的那份复制回原名）反而没被传达。
+            String quarantinedName = quarantineCorruptFile();
             plugin.getLogger().severe(FILE_NAME + " is empty (0 bytes / whitespace only) — this is "
                     + "the signature of an interrupted write, not a valid empty statistics file; "
-                    + (quarantined ? "renamed to " + FILE_NAME + ".corrupt" : "quarantine failed (original file kept)")
+                    + (quarantinedName != null
+                            ? "renamed to " + quarantinedName
+                                    + " (copy the newest <name>.corrupt.<timestamp> back to " + FILE_NAME
+                                    + " to recover the records)"
+                            : "quarantine failed (original file kept)")
                     + "; skipping load (starting with empty statistics)");
             dirty = false;
             return;
@@ -378,11 +386,13 @@ public class StatsManager {
         try {
             yaml.loadFromString(raw);
         } catch (Exception parseFailure) {
-            // fix5 M-12：隔离结果决定日志措辞——原实现在隔离可能失败时仍无条件宣称
-            // “已重命名为 .corrupt”，与紧随的失败 warning 自相矛盾。
-            boolean quarantined = quarantineCorruptFile();
+            String quarantinedName = quarantineCorruptFile();
             plugin.getLogger().log(Level.SEVERE, FILE_NAME + " could not be parsed, "
-                    + (quarantined ? "renamed to " + FILE_NAME + ".corrupt" : "quarantine failed (original file kept)")
+                    + (quarantinedName != null
+                            ? "renamed to " + quarantinedName
+                                    + " (copy the newest <name>.corrupt.<timestamp> back to " + FILE_NAME
+                                    + " to recover the records)"
+                            : "quarantine failed (original file kept)")
                     + "; skipping load (starting with empty statistics)", parseFailure);
             dirty = false;
             return;
@@ -448,18 +458,18 @@ public class StatsManager {
      * 恰恰是最需要两份现场同时在场才能看出规律的场景。覆盖式命名会让第二次损坏把第一次的
      * 证据抹掉。</p>
      *
-     * @return 是否成功隔离
+     * @return 成功时返回<b>实际产生的文件名</b>（{@code <name>.corrupt.<时间戳>}）；失败返回 {@code null}
      */
-    private boolean quarantineCorruptFile() {
+    private String quarantineCorruptFile() {
         File corrupt = YamlFiles.quarantinedCopy(statsFile);
         try {
             Files.move(statsFile.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING);
             plugin.getLogger().warning("Damaged " + FILE_NAME + " renamed to " + corrupt.getName());
-            return true;
+            return corrupt.getName();
         } catch (IOException moveException) {
             plugin.getLogger().warning("Failed to quarantine damaged " + FILE_NAME + " (" + moveException.getMessage()
                     + "); original file kept, starting with empty statistics");
-            return false;
+            return null;
         }
     }
 

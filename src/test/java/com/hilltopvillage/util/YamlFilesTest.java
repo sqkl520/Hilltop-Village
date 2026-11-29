@@ -288,6 +288,85 @@ class YamlFilesTest {
         assertEquals("w2", loaded.config().getString("arenas.arena2.world"), "配置内容必须原样可用");
     }
 
+    // ============================================================ W1-A：告警只打一次
+
+    /**
+     * <b>W1-A：同一条「合法但非典型」的 WARNING 只打一次，不是每次 load() 都打。</b>
+     *
+     * <p>为什么这是缺陷而不是洁癖：{@code YamlFileGate.load()} 无条件调用本方法，而闸门的
+     * {@code load()} 挂在<b>每一条</b> admin / 部署写盘之前（{@code AdminDeployManager} 的
+     * 三个保存入口、{@code ArenaAdminService} 的删点 / 删村 / 删节点、{@code ArenaManager.load}）。
+     * 于是 CF9 明确要求长期容忍的合法形状（富竞技场 + 只写 world 的竞技场），会在向导的每一次点击、
+     * 每一次部署保存时各刷一条一模一样的 WARNING —— 日志被自己的诊断灌满，
+     * 而 CHANGELOG 承诺的是「一条 WARNING」。</p>
+     *
+     * <p>判别方式：同一个文件连读 5 次，只允许出现 1 条。然后<b>改内容</b>成另一种非典型形态再读，
+     * 必须再出现 1 条 —— 否则「去重」会退化成「这个文件这辈子只许告警一次」，
+     * 那会把「管理员改坏了另一处」永久藏起来。</p>
+     */
+    @Test
+    @DisplayName("★ W1-A：合法但非典型的 WARNING 每个文件只打一次，形态变了才重新告警")
+    void warningIsEmittedOncePerFileAndShape(@TempDir Path dir) throws IOException {
+        YamlFiles.resetWarningDedupe();                 // 静态去重表可能被别的用例填过
+        Logger logger = Logger.getLogger("YamlFilesTest-warn-once-" + System.nanoTime());
+        CountingHandler handler = new CountingHandler();
+        logger.addHandler(handler);
+        try {
+            File file = dir.resolve("arenas.yml").toFile();
+            String thinAfterRich = "arenas:\n"
+                    + "  arena1:\n    display-name: x\n    enabled: true\n    world: w1\n"
+                    + "  arena2:\n    world: w2\n";
+            Files.writeString(file.toPath(), thinAfterRich, StandardCharsets.UTF_8);
+
+            // 模拟 5 次写前闸门读盘（每一次都是真实发生在向导点击里的那条路径）
+            for (int attempt = 0; attempt < 5; attempt++) {
+                YamlFiles.Loaded loaded = YamlFiles.load(file, YamlFiles.arenasValidator(), logger);
+                assertEquals(YamlFiles.Status.OK_WITH_WARNING, loaded.status(),
+                        "第 " + (attempt + 1) + " 次读盘仍应判为告警档：" + loaded.detail());
+            }
+            assertEquals(1, handler.count(),
+                    "★ W1-A：同一文件同一形态连读 5 次只允许 1 条 WARNING。"
+                            + "多于 1 条 = 闸门的每一次 load() 都在刷同一句话（旧实现），"
+                            + "CHANGELOG 承诺的「一条 WARNING」不成立");
+
+            // 换成另一种非典型形态：新问题必须重新可见
+            String noWorld = "arenas:\n  a:\n    enabled: true\n    display-name: x\n";
+            Files.writeString(file.toPath(), noWorld, StandardCharsets.UTF_8);
+            YamlFiles.load(file, YamlFiles.arenasValidator(), logger);
+            assertEquals(2, handler.count(),
+                    "形态变了（这次是「没有任何竞技场声明 world」）就必须重新告警 —— "
+                            + "去重若按「文件」而不是「文件 + 内容」做，管理员改坏的第二处会被永久藏起来");
+        } finally {
+            logger.removeHandler(handler);
+            YamlFiles.resetWarningDedupe();
+        }
+    }
+
+    /** 只数 WARNING 行数的 handler（按记录对象计，不是按消息内容匹配）。 */
+    private static final class CountingHandler extends java.util.logging.Handler {
+        private final java.util.concurrent.atomic.AtomicInteger warnings =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        @Override
+        public void publish(java.util.logging.LogRecord record) {
+            if (record != null && record.getLevel() == java.util.logging.Level.WARNING) {
+                warnings.incrementAndGet();
+            }
+        }
+
+        int count() {
+            return warnings.get();
+        }
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
     @Test
     @DisplayName("arenas 哨兵：空竞技场段也降为告警（ArenaManager 会逐竞技场点名 skip）")
     void emptyArenaSectionIsWarned(@TempDir Path dir) throws IOException {

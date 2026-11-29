@@ -12,6 +12,7 @@ import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.bukkit.Material;
@@ -90,6 +91,125 @@ class PlayerGoodsManagerTest extends MockBukkitTestBase {
     private ItemStack slotZero() {
         ItemStack item = inventory.getContents()[0];
         return item == null || item.getType() == Material.AIR ? null : item;
+    }
+
+    // ------------------------------------------------------------------ L18
+
+    /**
+     * <b>L18：快照的落盘形状必须是「36 主背包 + 4 盔甲（armor 段）+ 1 副手」。</b>
+     *
+     * <p><b>缺陷原貌：</b>{@code snapshot.contents = getContents().clone()} 拿到的是
+     * <b>41</b> 格（36 主背包 + 4 盔甲 + 1 副手），而 javadoc 声称 {@link #writeItems} 只序列化
+     * 主背包段。实际写出时 36..39（盔甲）也进了 {@code contents} 段，与 {@code armor} 段重复 ——
+     * 磁盘上同一件盔甲两份。读回时 {@code readItems(..., 36)} 按 36 截断，那 5 格被静默丢掉，
+     * {@code restore} 的「三写顺序补回」因此无米下锅。</p>
+     *
+     * <p><b>为什么用「读 buildYaml 的键集合」而不是「重启后再归还」：</b>MockBukkit 的
+     * {@code ItemStack} 序列化产物（{@code ItemStackMirror}）无法被 snakeyaml 反序列化回对象，
+     * 任何「真的落盘再读回」的用例都会在 {@code loadFromString} 抛出与本案无关的 YAMLException。
+     * 而 L18 的判据恰好完全落在<b>写侧的形状</b>上（哪些槽位进了哪个段），
+     * 于是直接检查序列化结果即可，且比重启往返更精确地点名缺陷。</p>
+     */
+    @Test
+    @DisplayName("★ L18：contents 段只含 36 个主背包槽，盔甲在 armor 段、副手在 off-hand 键")
+    void snapshotShapeIsThirtySixPlusFourPlusOne() throws Exception {
+        giveItem(Material.DIAMOND, 7);
+        inventory.setItem(36, new ItemStack(Material.DIAMOND_HELMET));
+        inventory.setItem(40, new ItemStack(Material.SHIELD));
+
+        assertTrue(manager.save(player), "save 应新建快照");
+
+        org.bukkit.configuration.file.YamlConfiguration yaml = builtYaml();
+        String base = "players." + player.getUniqueId();
+
+        for (int slot = 36; slot <= 40; slot++) {
+            assertFalse(yaml.contains(base + ".contents." + slot),
+                    "★ L18：contents 段出现了槽位 " + slot + "。"
+                            + "36..39 是盔甲、40 是副手，它们各有自己的段/键。"
+                            + "旧实现取 getContents()（41 格）整份写进 contents，"
+                            + "造成「同一件盔甲存两份」且读回时按 36 截断、后 5 格被静默丢弃");
+        }
+        assertTrue(yaml.contains(base + ".contents.0"), "主背包第 0 格必须仍在 contents 段里");
+        assertEquals(Material.DIAMOND_HELMET,
+                ((ItemStack) yaml.get(base + ".armor.0")).getType(),
+                "盔甲必须落在 armor 段（唯一权威位置）");
+        assertNotNull(yaml.get(base + ".off-hand"),
+                "副手必须落在 off-hand 键");
+
+        // 读侧：按 36 / 4 截断重建 —— contents 段里的槽位下标必须全部 < 36
+        assertEquals(List.of(0), itemSlots(yaml.getConfigurationSection(base + ".contents")),
+                "contents 段只应有那 1 件钻石（槽位 0）。它不是「整份 41 格」——"
+                        + "旧实现会把盔甲 4 格一起塞进来（槽位 36..39 出现在这里）");
+        assertEquals(List.of(0), itemSlots(yaml.getConfigurationSection(base + ".armor")),
+                "armor 段恰好只有那 1 件头盔（槽位 0）");
+    }
+
+    /** 反射调私有的 {@code buildYaml()}：拿到的就是即将落盘的那份 YAML。 */
+    private org.bukkit.configuration.file.YamlConfiguration builtYaml() throws Exception {
+        java.lang.reflect.Method method = PlayerGoodsManager.class.getDeclaredMethod("buildYaml");
+        method.setAccessible(true);
+        return (org.bukkit.configuration.file.YamlConfiguration) method.invoke(manager);
+    }
+
+    /** 一个按槽位索引存储的段里出现的槽位下标（升序）。 */
+    private static List<Integer> itemSlots(org.bukkit.configuration.ConfigurationSection section) {
+        assertNotNull(section, "段必须存在");
+        return section.getKeys(false).stream().map(Integer::parseInt).sorted().toList();
+    }
+
+    // ------------------------------------------------------------------ W1-C
+
+    /**
+     * <b>W1-C / CF11：SEVERE 里点名的隔离文件必须真的存在。</b>
+     *
+     * <p>缺陷原貌：{@code loadFromDisk()} 的解析失败分支打印
+     * {@code FILE_NAME + ".corrupt"}（{@code player-goods.yml.corrupt}），而
+     * {@code quarantineCorruptFile()} 走 {@code YamlFiles.quarantinedCopy}，
+     * 真实落点永远是 {@code <name>.corrupt.<yyyyMMdd-HHmmss-SSS>}。固定名在任何代码路径下
+     * 都不会被创建 —— 管理员照提示去恢复只会一无所获。</p>
+     *
+     * <p>判别方式：从日志里抠出文件名，再去数据目录断言它是真实文件。
+     * 只断言「日志含 .corrupt」的旧写法对固定名同样通过。</p>
+     */
+    @Test
+    @DisplayName("★ W1-C：SEVERE 点名的隔离文件必须真实存在（player-goods.yml.corrupt 从不产生）")
+    void quarantineLogNamesAFileThatActuallyExists() throws Exception {
+        new PlayerGoodsManager(host);            // 先建一次，确保 dataFolder 就绪
+        java.io.File goodsFile = new java.io.File(host.getDataFolder(), "player-goods.yml");
+        // 解析必然失败：`name: [unclosed` 让 snakeyaml 直接抛
+        MockBukkitTestBase.TestPaths.write(goodsFile, "players:\n  550e8400-e29b-41d4-a716-446655440000:\n"
+                + "    player-name: [unclosed\n");
+        var logs = attachLogCapture(host.getLogger());
+
+        new PlayerGoodsManager(host);
+
+        String severe = logs.lines().stream()
+                .filter(line -> line.startsWith("SEVERE|") && line.contains("could not be parsed"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("应有一条「解析失败」的 SEVERE；实际：" + logs.lines()));
+        String named = quarantineFileNameFrom(severe);
+        assertNotNull(named, "SEVERE 里必须点名隔离后的文件名；实际：" + severe);
+
+        assertTrue(new java.io.File(host.getDataFolder(), named).isFile(),
+                "★ W1-C：日志说「renamed to " + named + "」，但数据目录里没有这个文件。"
+                        + "旧实现打印的固定名 player-goods.yml.corrupt 正是这种从不产生的提示。实际文件："
+                        + java.util.Arrays.toString(host.getDataFolder().list()));
+        assertEquals(named, com.hilltopvillage.util.YamlFiles.newestQuarantinedCopy(goodsFile).getName(),
+                "提示里点名的必须是「最新一份隔离现场」，两者必须同名");
+    }
+
+    /** 从 {@code renamed to <name> (...)} 里抠出文件名；抠不到返回 null。 */
+    private static String quarantineFileNameFrom(String line) {
+        String marker = "renamed to ";
+        int start = line.indexOf(marker);
+        if (start < 0) return null;
+        start += marker.length();
+        int end = start;
+        while (end < line.length() && !Character.isWhitespace(line.charAt(end))
+                && line.charAt(end) != '(' && line.charAt(end) != ';') {
+            end++;
+        }
+        return end > start ? line.substring(start, end) : null;
     }
 
     // ------------------------------------------------------------------ (a)
