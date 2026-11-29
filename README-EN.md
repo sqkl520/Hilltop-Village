@@ -235,7 +235,7 @@ arenas:
       wave-interval-seconds: 30
 ```
 
-> To apply: restart the server, or run `/hilltop reloadconfig` (it re-reads arenas.yml; matches already in progress keep the settings they started with).
+> To apply: restart the server, or run `/hilltop reloadconfig` (it re-reads arenas.yml; an `enabled` flip takes effect immediately, while `game.*` values only reach instances created afterwards — matches already in progress keep the settings they started with, and an already-loaded arena needs `/hilltop disable` + `/hilltop enable` to pick up a hand-edited value).
 
 ### Phase 2.5: Enter the arena world
 
@@ -263,7 +263,8 @@ Go to the **arena world** (see Phase 2.5) and run:
 > arena world`) and how to teleport in. After you finish Step 8 the arena is **added to the enable queue
 > automatically** (when `enabled: true`); once loading finishes players can `/hilltop join` and admins can
 > `/hilltop start`. If the arena is `enabled: false` in `arenas.yml` (`arena2` / `arena3` ship that way),
-> set it to `true` and **restart the server** (it queues on startup). Note that `/hilltop enable <arena>`
+> set it to `true` and then run `/hilltop reloadconfig` (**the flip applies immediately**, so it queues on the
+> spot) or restart the server (it queues on startup). Note that `/hilltop enable <arena>`
 > **cannot bypass this switch** — arenas with `enabled: false` are rejected; manual queueing only works
 > for deployed arenas with `enabled: true`.
 
@@ -338,7 +339,7 @@ Admins run `/hilltop manage` to open a 54-slot menu listing **every configured a
 
 > **What "Restore initial state" does**: deletes the arena's core coordinates, all player spawn points, all mob spawn points, all villagers, all energy nodes, the shop NPC (both the stored location and the live entity), plus the per-arena game parameters and radius offsets, and force-rolls back the world's map blocks. It **keeps** the world, display name and `enabled` flag, so the arena stays in the list as "not deployed" afterwards. There is a confirmation page (listing exactly what will be cleared plus the real player count on site) and a second cancel button. **Refused while a match is in progress** — run `/hilltop stop <arena>` first. Because the core coordinates are removed, the arena is not re-enabled automatically; redeploy it and then `/hilltop enable`.
 
-> **Parameter edits need no restart**: changes made through the management GUI are written to `arenas.yml` immediately and pushed to the running arena — player counts apply from the next match, wave interval and victory waves apply from the next intermission. **Editing `arenas.yml` by hand takes effect after `/hilltop reloadconfig`** (matches already in progress keep the settings they started with). Edits are refused while a match is in progress (including the end-of-match countdown), so raising the player floor mid-match can't trigger an auto-defeat.
+> **Parameter edits need no restart**: changes made through the management GUI are written to `arenas.yml` immediately and pushed to the running arena — player counts apply from the next match, wave interval and victory waves apply from the next intermission. **Editing `arenas.yml` by hand and running `/hilltop reloadconfig`** re-reads the definitions: an `enabled: true/false` **flip takes effect immediately** (a newly enabled arena joins the enable queue at once, a newly disabled one is retired at once), while the four `game.*` values only reach **instances created afterwards** — an arena that is already loaded keeps the values it started with (nobody is kicked and no value changes mid-match). To make it pick up the new values, run `/hilltop disable` + `/hilltop enable`, or use the parameter page in `/hilltop manage`. Parameter edits are refused while a match is in progress (including the end-of-match countdown), so raising the player floor mid-match can't trigger an auto-defeat.
 
 > **Deleting one entry uses the "filtered ordinal"**: entries with broken coordinates are skipped when reading, so the numbering you see in the GUI may not match the raw line numbers in `arenas.yml`. Always delete from the GUI rather than editing the file using the GUI's numbers.
 
