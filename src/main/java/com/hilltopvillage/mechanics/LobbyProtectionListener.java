@@ -3,6 +3,7 @@ package com.hilltopvillage.mechanics;
 import com.hilltopvillage.HilltopVillagePlugin;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Tag;
 import org.bukkit.block.Block;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
@@ -223,15 +224,46 @@ public class LobbyProtectionListener implements Listener {
         }
     }
 
-    /** 允许交互的无害方块（按钮/拉杆等大厅装饰） */
+    /**
+     * 允许交互的无害方块。
+     *
+     * <p><b>M5：为什么门 / 活板门 / 栅栏门 / 日光探测器必须在这里。</b>
+     * {@code onInteract} 的判据是 {@code type.isInteractable() && !isHarmless(type)}，
+     * 而 {@code DoorBlock} / {@code TrapDoorBlock} / {@code FenceGateBlock} /
+     * {@code DaylightDetectorBlock} 都实现了与 {@code USE_WITHOUT_ITEM_ARGS} 参数签名完全匹配的
+     * {@code useWithoutItem(...)}，因此 {@link Material#isInteractable()} 对它们全部为 true。
+     * 旧白名单只有拉杆与按钮，于是玩家在大厅里随手开一扇装饰门就会被取消动作并收到
+     * 「你不能在这里这么做」——作用域限大厅世界（{@code exempt()} 对非大厅放行），但仍是
+     * 每局都碰得到的误报。这些类型只会改变自己的开合/反相状态，不打开 GUI、不产生物品、
+     * 不动其它方块，属于「无害装饰」。</p>
+     *
+     * <p><b>为什么用 Tag 而不是逐条枚举：</b>门类材料的枚举会随每个版本新增木材/铜氧化态
+     * 而漂移（1.21.4 已从 13 种木材涨到含铜门在内 21 种），漏一个就退回同一 bug；而漏掉的
+     * 那一个通常正是新版本最多人用的。{@code Tag.DOORS} / {@code TRAPDOORS} / {@code FENCE_GATES}
+     * 由服务端数据包定义，天然跟随版本。按钮从枚举改为 {@code Tag.BUTTONS} 同理
+     * （{@code Tags.BUTTONS} = 木质 + 石质，涵盖旧清单里的全部 14 种）。</p>
+     *
+     * <p>注意<b>不能</b>改成「敏感类型黑名单」：{@code isInteractable()} 还对箱子、熔炉、工作台、
+     * 铁砧、附魔台、酿造台、告示牌、床、重生锚等为 true，漏列即等于在大厅里开放容器与方块改写；
+     * 白名单的失败方向是「多拦一个装饰」，黑名单的失败方向是「放行一个能改地图的方块」。</p>
+     */
     private boolean isHarmless(Material type) {
-        return switch (type) {
-            case LEVER, STONE_BUTTON, OAK_BUTTON, SPRUCE_BUTTON, BIRCH_BUTTON, JUNGLE_BUTTON,
-                 ACACIA_BUTTON, DARK_OAK_BUTTON, CRIMSON_BUTTON, WARPED_BUTTON,
-                 BAMBOO_BUTTON, POLISHED_BLACKSTONE_BUTTON, MANGROVE_BUTTON,
-                 CHERRY_BUTTON, PALE_OAK_BUTTON -> true;
-            default -> false;
-        };
+        if (isTagged(Tag.DOORS, type) || isTagged(Tag.TRAPDOORS, type)
+                || isTagged(Tag.FENCE_GATES, type) || isTagged(Tag.BUTTONS, type)) {
+            return true;
+        }
+        return type == Material.LEVER || type == Material.DAYLIGHT_DETECTOR;
+    }
+
+    /**
+     * 空安全的 tag 查询。
+     *
+     * <p>正常运行时这些静态 tag 一定非 null（服务端启动时由数据包注册）；但 tag 的解析依赖
+     * 世界/数据包已就绪，测试与极早期调用方未必满足。返回 false 即「不在白名单」——
+     * 也就是退回旧行为（拦住），这是本方法唯一安全的默认方向。</p>
+     */
+    private static boolean isTagged(Tag<Material> tag, Material type) {
+        return tag != null && type != null && tag.isTagged(type);
     }
 
     /** 阻止大厅内操作盔甲架 / 物品展示框 */
