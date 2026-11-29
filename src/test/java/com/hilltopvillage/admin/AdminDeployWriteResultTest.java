@@ -3,6 +3,8 @@ package com.hilltopvillage.admin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -66,6 +68,11 @@ class AdminDeployWriteResultTest extends MockBukkitTestBase {
 
         ArenaManager definitions = mock(ArenaManager.class);
         when(definitions.getArenasGate()).thenReturn(gate);
+        // A1：写盘已收编到 ArenaManager 的唯一写入口，「写盘成功 ⇒ registry 已重建」。
+        // 本类测的是三层 remove* 的返回值契约，因此定义管理器整体替身，只把统一入口桩成
+        // 「真的写盘」——写盘本身仍走上面这个真实闸门与真实磁盘，失败路径才测得到。
+        when(definitions.writeDeploymentAndReload(any(), anyString()))
+                .thenAnswer(invocation -> gate.write(invocation.getArgument(0)));
         MultiArenaManager multi = mock(MultiArenaManager.class);
         when(multi.getDefinitionManager()).thenReturn(definitions);
 

@@ -8,7 +8,39 @@
 > 与 PlaceholderAPI 集成；另有若干运维可见的提示改进。
 > 测试套件 991 → 1036 项（Failures 0 / Errors 0 / Skipped 1）。
 
-### Fixed（2026-11-29 — 全量审计批 3：猛击与节点机制，8 项）
+### Fixed（2026-11-29 — 全量审计批 4：admin 写盘单一入口，5 项）
+
+> 全量审计的**批 4**：`A1` + `L4` + `L55` + `L56` + `CF15`，报告 5.1「三个数据源没有单一写入口」
+> 那一整类。核心是一个**设计决定**：把「写盘成功 ⇒ registry 已重建」变成**不变量**，
+> 新增 `ArenaManager.writeDeploymentAndReload(...)`，把 admin 包里四处 `arenas.yml` 写路径
+> （`ArenaAdminService.saveArenas`、`AdminDeployManager.saveSpawnPoints` /
+> `saveShopNpcLocation` / 旧版 shop-npc 迁移）全部收编。不变量落地后 `L55`、`L56` 自动关闭；
+> 但报告 5.1 那条次级发现必须一起修 —— `loadSpawnPoints()` 只填 `savedSpawnPoints`，
+> 而 `gameManager.setSpawnPoints(...)` 全项目只在 `saveSpawnPoints()` 里调一次，于是即便 registry
+> 是新的，实例也会出现「deploy manager 持磁盘值、GameManager 持快照值」的分裂。`L4` 只做
+> `enabled` 翻转那一半（游戏参数改为「只对新实例生效」，文案同步改准）。`CF15` 补三条回归，
+> 每条都做过变异验证。
+> 测试套件 1080 → 1090 项（+10：`ArenaManagerTest` 新增 4 条
+> `writeDeploymentAndReload` 用例、`ArenaAdminWriteInvariantTest` 3 条、
+> `ReloadAppliesEnabledFlipTest` 3 条；Failures 0 / Errors 0 / Skipped 1）。
+> **行为变更（管理员可见）**：① admin 删点 / 加点后**不再需要** disable→enable 才会被传送逻辑看到，
+> registry 与磁盘在写盘那一刻就一致；② 手改 `arenas.yml` 的 `enabled: true/false` 后执行
+> `/hilltop reloadconfig` **会立即入队 / 退役**（旧实现永远不会，因为入队被 `arenasBefore == 0` 门控）；
+> ③ 手改 `game.*` 四个参数后 reloadconfig **只对之后新建的实例生效**，已加载的竞技场保持开局时数值
+> —— `messages.yml:1592` 与 `arenas.yml` 的两处 `game:` 注释已改成这个准确说法（旧文案笼统承诺
+> 「即可生效」）；④ `nodes.yml` 不可读时「重置竞技场」会**明确报 nodes 步骤失败**并中止，
+> 不再抹掉内存节点、删掉部署数据后报一次全绿；⑤ 重置结果里的「已清除商店 NPC 位置」不再可能
+> 双向撒谎。
+
+- **【A1】新增 `ArenaManager.writeDeploymentAndReload(yaml, what)`，四处 admin 写路径全部改走它**：系统里同时存在三份「竞技场真相」——磁盘 `arenas.yml`、`ArenaRegistry` 里的 `ArenaDefinition` 快照、live 实例的内存值。设计意图是「写盘 → 重建 registry → 新实例读新快照」，但写路径曾有三条，其中**只有** `clearDeploymentData` / `updateGameParams` 会 `load()`。于是正常部署工作流就会让 gameplay 与磁盘静默分叉：`/hilltop deploy addspawn` 只写磁盘 + GameManager，registry 不变，之后 disable→enable 会**静默丢掉刚加的点**（磁盘还在）；管理 GUI 删点后 enable 会把玩家传送到**已删除的坐标**，而 GUI 同时显示「2 个点」——两个数据源各自为政。现在「`gate.write` 成功 ⇒ `load()` 已执行」是不变量：唯一入口负责写盘 + 重建 + 打一行「Saved arenas.yml (...) and reloaded N definition(s)」。写盘**失败**时**不**调 `load()`（否则会把一次「没存成功」放大成「文件已隔离 → registry 被清空 → 竞技场全部消失」）。`AdminDeployManager` 拿不到定义管理器时**拒写**并如实报失败，而不是退回 `gate.write` 制造一次「只有磁盘变了」的分叉。刻意**不**收编 `updateLobbySpawn` / `updateLobbySpawnAndWorld`：它们只写 `lobby.*`，不改变任何竞技场定义，为一次大厅坐标写入重建整个 registry 是纯浪费
+- **【A1 次级发现 / 报告 5.1】`AdminDeployManager.loadSpawnPoints()` 读盘成功后把结果推给 `GameManager`**：旧实现只填 `savedSpawnPoints` / `savedMobSpawnPoints` / `savedCoreLocation`，而 `gameManager.setSpawnPoints(...)` 全 `src` 只有 `saveSpawnPoints():550` 一处调用。因此**即便 registry 已经是最新的**，构造出的实例也会出现「deploy manager 持磁盘值、GameManager 持构造期快照」的分裂：GUI 读前者显示 N-1 个点，开局传送按后者用 N 个点（原报告把方向写反了）。口径与 `saveSpawnPoints` 一致——**成功读到才推**，读失败（既有早退分支）不动内存；core 只在非 null 时推（磁盘短暂缺 core ≠ 内存里没有 core）
+- **【L55】重置结果里的 `shopNpcCleared` 改为两个独立证据的并集，不再单取 registry 快照**：旧实现写的是 `ctx.hadShopNpc() && dataCleared`，而 `hadShopNpc` 来自 registry —— 两个 shop-npc 写路径（GUI 清除 / `/hilltop deploy setshop`）此前只刷 deploy manager 不刷 registry，于是「Cleared the shop NPC location」这条播报**双向都可能撒谎**（清了却说没清 / 没清却说清了）。代码库自己在 `ArenaAdminService:330` 与 `ArenaManageGUI:301` 注明该快照会过期并刻意绕开 `getShopNpc()`，`ArenaResetService` 是唯一的漏网读者。现在取 ① 第 7 步 `despawnOwnShopNpc(world)` 的返回值（可观察的事实）**并集** ② 「磁盘上确实配置了位置且本次重置真的删掉了部署数据」。单取 ① 会漏掉「配置里有位置但实体从没生成出来」这种常见情形（世界未加载 / `respawnFromConfig` 失败），而那正是这句文案要覆盖的
+- **【L56】管理 GUI 的「传送到核心」改为有 live 实例时读 `ArenaInstance.getCoreLocation()`**：旧实现读 `definitionOf(id).getCore()`，即 registry 快照；而 `/hilltop deploy setcore` 的即时生效路径只经过 `AdminDeployManager.saveSpawnPoints() → gameManager.setCoreLocation(...)`。`ArenaInstance#getCoreLocation` 的 javadoc 早已写明运行期必须读 `GameManager`（理由是同一个），GUI 是唯一的例外，于是诊断工具本身把管理员送到**旧核心**。无实例（未启用 / 已禁用）时才退回 registry 定义——那时不存在「更新的内存值」，磁盘上的 core 就是唯一真相
+- **【L4（enabled 翻转那一半）】`MultiArenaManager.reloadDefinitions()` 按「新旧 registry 的 `enabled` 差异」精确应用翻转**：旧实现只重建 registry，而 `/hilltop reloadconfig` 的恢复性入队被 `arenasBefore == 0` 门控（只有「本进程此前 0 个定义」才重新入队）。因此日常改完 `enabled: true` 后执行 reloadconfig，竞技场**永远不会**入队——而文案却承诺「改完执行 reloadconfig 即可生效」。现在重载前先快照各 ID 的 `enabled`，`false → true` 走 `enableArena`（串行启用队列，世界仍在退役隔离窗口内时自动排队重试），`true → false` 走 `disableArena`（内部完成踢人 / 归还背包 / 退役隔离登记）；对局进行中被拒时打一条 WARNING 说明「本局打完后才生效」，不留静默。**只认翻转**是刻意的：改成「定义里写着 true 却没有实例就入队」会让每一次 reloadconfig 把管理员运行期 `/hilltop disable` 掉的场悄悄打开，那正是 `arenasBefore == 0` 那道安全闸要防的事。新出现的竞技场（旧 registry 里没有该 ID）同样不入队，与启动语义一致
+- **【L4（文案那一半）】`messages.yml:1592` / `arenas.yml` 两处 `game:` 注释改成准确说法**：enabled 的翻转立即生效；`game.*` 四个参数只对之后新建的实例生效（已加载的竞技场保持开局时数值，需 disable + enable 才会用上新值）。旧文案（中文「手动编辑本文件后执行 /hilltop reloadconfig 即可生效」/ 英文同义）对参数那一半是**过度承诺**，正是这条缺陷的可诊断性来源
+- **【CF15】新增 `ArenaAdminWriteInvariantTest`（3 条）与 `ReloadAppliesEnabledFlipTest`（3 条），并在 `ArenaManagerTest` 补 `writeDeploymentAndReload` 的四条**：报告点名「未启用 arena 的删除对下一次 enable 可见」这条回归**无门可入**——`admin/` 下 7 个测试类，`ArenaAdminServiceTest` 把 `definitions` / `registry` 整体 mock（`when(registry.list()).thenAnswer(...)`），结构上无法走真实 `load()` / `enableArena`。新类用真实插件 + 真实临时 dataFolder：① 真实 `ArenaManager`、3 个生成点、arena 未启用 → `deleteSpawnPoint` → 断言 registry 是 **2**（今天会红），再 `enableArena` → 断言新 `GameManager` 是 2，且 `AdminDeployManager` 与它看到同一份列表；② `nodes.yml` 被隔离时 reset → 断言 `Outcome.failStep == "nodes"`；③ `ArenaManageGUI.applyParam` 四字段合并不互相覆盖（改 `min-players` 不得把 `max-players` / `victory-waves` / `wave-interval` 回写成 0）。`applyParam` 与私有枚举 `Param` 用**反射**驱动，刻意不为测试放宽生产可见性。四条修复各自做过变异验证：删掉 `load()` / 删掉 nodes 预检 / 把四项初值改成 0 / 删掉翻转应用，对应测试分别变红
+- **【AD2 交叉】`ArenaResetService` 在第 5 步之前先用 `YamlFiles.nodesValidator()` 预检 `nodes.yml`**：`NodeSystem.readNodesForWorld` 对「文件不可用」返回**空列表**，与「这个世界本来就没有节点」在返回值上完全一样，于是旧实现的消歧条件 `expectedNodes > 0 && removedNodes == 0` 在它专为的那个场景里**恒为假**（`0 > 0` 不成立）：`nodes.yml` 坏掉时重置照常往下走，抹掉内存节点、删掉部署数据、报一次全绿，而节点条目还留在磁盘上（并且顺带销毁了 `loadNodesFromConfig` 特意保留的最后一份好内存副本）。现在不可读就明确 `abort(ctx, "nodes", ...)`——「我读不到」与「确实没有」必须分开报
+
 
 > 全量审计的**批 3**：`M1` + `M2` + `M5` + `M16` + `M17` + `L25` + `L29` + `L30`。
 > 报告把这三条（`M1` 摔落豁免、`M17` 落点坐标、`M2` 修复计数）定级为「每局必现」——
