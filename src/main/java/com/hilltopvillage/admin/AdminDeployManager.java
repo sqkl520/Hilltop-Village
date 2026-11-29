@@ -315,6 +315,20 @@ public class AdminDeployManager {
 
         ensureSpawnPointsConfigLoaded();
         savedShopNpcLocation = loadShopNpcLocation(arenaId, world);
+
+        // 读盘成功后把结果推给 GameManager（报告 5.1 的次级发现）。
+        // 旧实现只填本类的 savedSpawnPoints / savedMobSpawnPoints / savedCoreLocation，
+        // 而 gameManager.setSpawnPoints(...) 全项目只在 saveSpawnPoints() 里调一次 ——
+        // 于是「registry 已是新的、本类持磁盘值、GameManager 持构造期快照」三份数据分叉：
+        // GUI 读本类显示 N-1 个点，开局传送却按 GameManager 里的 N 个点。
+        // 口径与 saveSpawnPoints 一致：**成功读到才推**，失败（上面的早退分支）不动内存。
+        // 注意构造期也会走到这里：那时 GameManager 已经用定义快照赋过同样的值，
+        // 这次推送是等价覆盖，不会改变行为。
+        gameManager.setSpawnPoints(savedSpawnPoints);
+        gameManager.setMobSpawnPoints(savedMobSpawnPoints);
+        // 只推非 null 的 core：与 saveSpawnPoints 同一约定。GameManager#getCoreLocation() 虽然是空安全的，
+        // 但活动实例的 core 不该被一次磁盘读取抹成 null（磁盘短暂缺 core ≠ 内存里没有 core）。
+        if (savedCoreLocation != null) gameManager.setCoreLocation(savedCoreLocation);
     }
 
     /**
@@ -395,8 +409,11 @@ public class AdminDeployManager {
         writeLocation(arenasConfig, path, legacy);
         // 打上「已迁移」标记：迁移只应发生一次，之后即使 shop-npc 被删（重置或主动清除）也不再回填
         arenasConfig.set(migratedFlagPath(arenaId), true);
-        YamlFileGate gate = arenasGate();
-        if (gate == null || !gate.write(arenasConfig)) {
+        // 唯一写入口（A1）：迁移同样改的是 arenas.<id>，registry 必须跟着重建，
+        // 否则本次会话里 GUI / 重置读到的 shop-npc 仍是「未设置」。
+        ArenaManager definitions = definitionManager();
+        if (definitions == null || !definitions.writeDeploymentAndReload(
+                arenasConfig, "migrated shop NPC location for " + arenaId)) {
             // 失败**不阻断**（返回值语义不变）：下次加载会从同一份旧数据重试，幂等
             plugin.getLogger().severe("Failed to migrate the shop NPC location to arenas.yml "
                     + "(writes are blocked or the write failed); it will be retried on the next load");
@@ -535,8 +552,20 @@ public class AdminDeployManager {
             writeLocation(arenasConfig, "arenas." + arenaId + ".waiting-location", savedWaitingLocation);
         }
 
-        // 闸门内部已打 SEVERE（拒写 / IO 失败），这里只如实返回失败让调用方播报
-        boolean saved = gate.write(arenasConfig);
+        // 闸门内部已打 SEVERE（拒写 / IO 失败）。走 ArenaManager 的唯一写入口（A1）：
+        // 写盘成功 ⇒ registry 已重建，之后 disable→enable 拿到的就是这份新定义。
+        // 此前这里直接 gate.write，registry 停在构造期快照，enable 出来的实例读不到刚加的点。
+        ArenaManager definitions = definitionManager();
+        if (definitions == null) {
+            // 拿不到定义管理器就无法维持「写盘成功 ⇒ registry 已重建」这条不变量。
+            // 宁可拒写并如实报失败，也不要用一次「只有磁盘变了」的写入制造分叉。
+            lastSaveFailed = true;
+            plugin.getLogger().severe("Refusing to write arenas.yml: the arena definition manager is"
+                    + " unavailable, so the registry could not be rebuilt after the write");
+            return false;
+        }
+        boolean saved = definitions.writeDeploymentAndReload(
+                arenasConfig, "deployment data for " + arenaId);
 
         // ★ 写盘失败时**不得**刷新内存。
         // 旧实现在这里无条件 push，于是内存是新值、磁盘是旧值：管理员在本次会话内
@@ -607,13 +636,30 @@ public class AdminDeployManager {
         // 否则刚清除的位置会在下次加载时被 migrateLegacyShopNpc 从 spawnpoints.yml 复活
         yaml.set(migratedFlagPath(gameManager.getArenaId()), true);
 
-        if (!gate.write(yaml)) {
+        // 唯一写入口（A1）：写盘成功 ⇒ registry 已重建。shop-npc 是 arenas.<id> 的一部分，
+        // 绕过它会让「registry 里的定义」与磁盘再次分叉 —— 那正是 L55（重置从 registry 读 shop-npc
+        // 而两个写路径只刷 deploy manager）与 L56（GUI 把管理员送到旧 core）的根因。
+        ArenaManager definitions = definitionManager();
+        if (definitions == null || !definitions.writeDeploymentAndReload(
+                yaml, "shop NPC location for " + gameManager.getArenaId())) {
             plugin.getLogger().severe("Failed to save shop NPC location to arenas.yml (writes are blocked or the write failed)");
             return false;
         }
         // 与磁盘保持一致：否则后续 saveSpawnPoints() 会用缺少 shop-npc 的旧副本整份覆写、把位置抹掉
         arenasConfig = yaml;
         return true;
+    }
+
+    /**
+     * 本竞技场定义管理器的快捷取用（{@link ArenaManager#writeDeploymentAndReload} 的持有者）。
+     *
+     * <p>为 null 时调用方必须拒写：拿不到定义管理器就重建不了 registry，
+     * 「写盘成功 ⇒ registry 已重建」这条不变量无法维持。</p>
+     */
+    private ArenaManager definitionManager() {
+        return plugin.getMultiArenaManager() == null
+                ? null
+                : plugin.getMultiArenaManager().getDefinitionManager();
     }
 
     /* ========== 生成点操作 ========== */

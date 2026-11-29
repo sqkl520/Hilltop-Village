@@ -702,6 +702,52 @@ public final class ArenaManager {
     }
 
     /**
+     * arenas.yml 部署数据的**唯一写入口**：写盘成功后立刻重建 registry。
+     *
+     * <p><b>为什么必须收敛成一个方法（A1）：</b>系统里同时存在三份「竞技场真相」——磁盘 arenas.yml、
+     * {@link ArenaRegistry} 里的 {@link ArenaDefinition} 快照、以及 live 实例内存里的值。设计意图是
+     * 「写盘 → 重建 registry → 新实例读新快照」，但写路径曾有三条
+     * （{@code ArenaAdminService#saveArenas}、{@code AdminDeployManager#saveSpawnPoints}、
+     * {@code AdminDeployManager#saveShopNpcLocation}），其中只有 {@link #clearDeploymentData} 与
+     * {@link #updateGameParams} 会调 {@link #load()}。于是正常部署工作流就会让 gameplay 与磁盘静默分叉：
+     * {@code /hilltop deploy addspawn} 只写磁盘 + GameManager，registry 不变，之后 disable→enable
+     * 会静默丢掉刚加的点（磁盘还在）；管理 GUI 删点后 enable 会把玩家传送到已删除的坐标。
+     *
+     * <p>现在把「{@code gate.write} 成功 ⇒ {@link #load()} 已执行」变成<b>不变量</b>：
+     * 任何写 {@code arenas.<id>.*} 的代码都必须经过本方法，不得再直接调
+     * {@link YamlFileGate#write}。反向约束同样重要——{@link #load()} 失败（文件被隔离）时
+     * registry 会被清空，这是既有降级语义，不是本方法引入的。</p>
+     *
+     * <p><b>刻意不覆盖 lobby 段</b>：{@link #updateLobbySpawn} / {@link #updateLobbySpawnAndWorld}
+     * 只写 {@code lobby.*}，不改变任何竞技场定义。它们写盘后逐键同步内存副本即可，
+     * 不必为一次大厅坐标写入重建整个 registry（那条路径的注释里有同样的说明）。</p>
+     *
+     * <p><b>调用方仍须先自行判可用性</b>：本方法只负责「写 + 重建」，不做
+     * {@code usable()} / {@code writable()} 的前置检查，因为各调用方的失败文案与返回值类型不同
+     * （boolean / 枚举）。所有现有调用方都在调本方法之前已经判过，
+     * 且 {@link YamlFileGate#write} 自身也会拒写。</p>
+     *
+     * @param yaml 已经改好的整份配置（调用方必须基于磁盘最新内容构造，不得用陈旧的整份副本）
+     * @param what 日志用的写入内容描述（例如 {@code arenas.arena1 deployment data}）
+     * @return true = 已落盘且 registry 已按新文件重建；false = 写盘失败（registry 未动）
+     */
+    public boolean writeDeploymentAndReload(YamlConfiguration yaml, String what) {
+        if (yaml == null) return false;
+        if (!arenasGate.write(yaml)) {
+            // 闸门内部已打 SEVERE（拒写 / IO 失败）；这里补上下文（写了什么）让排障更快
+            plugin.getLogger().severe("Failed to write arenas.yml (" + what
+                    + "): writes are blocked or the write failed");
+            return false;
+        }
+        // 写盘成功才重建：失败时 registry 保持原样，避免「磁盘旧值 + 内存空 registry」的第三种状态。
+        // 不变量在这里落地：此后任何按 ID 解析到的定义都至少和磁盘一样新。
+        load();
+        plugin.getLogger().info("Saved arenas.yml (" + what + ") and reloaded "
+                + registry.size() + " arena definition(s)");
+        return true;
+    }
+
+    /**
      * 清空某个竞技场的全部部署数据（管理员在竞技场管理 GUI 上执行「重置竞技场」）。
      *
      * <p>删除 {@link #DEPLOYMENT_KEYS} 列出的字段（core / spawn-points / mob-spawn-points / villagers /
@@ -754,13 +800,11 @@ public final class ArenaManager {
         // shop-npc 只是还没迁移，从旧版 spawnpoints.yml 把刚被清掉的位置再迁移回来
         disk.set(path + "." + SHOP_NPC_MIGRATED_KEY, true);
 
-        if (!arenasGate.write(disk)) {
+        if (!writeDeploymentAndReload(disk, "cleared deployment data for " + arenaId)) {
             plugin.getLogger().severe("Failed to clear arena deployment data: " + arenaId);
             return false;
         }
 
-        // 重建 registry：内存中的旧定义还带着刚被删掉的 core / spawn-points
-        load();
         plugin.getLogger().info("Cleared arena deployment data: " + arenaId);
         return true;
     }
@@ -808,13 +852,11 @@ public final class ArenaManager {
         disk.set(path + ".victory-waves", victoryWaves);
         disk.set(path + ".wave-interval-seconds", waveIntervalSeconds);
 
-        if (!arenasGate.write(disk)) {
+        if (!writeDeploymentAndReload(disk, "arena game settings for " + arenaId)) {
             plugin.getLogger().severe("Failed to write arena game settings: " + arenaId);
             return false;
         }
 
-        // 重建 registry：内存中的旧定义还带着改之前的 4 个数值
-        load();
         plugin.getLogger().info("Updated arena game settings: " + arenaId
                 + " (players " + minPlayers + "-" + maxPlayers + ", waves " + victoryWaves
                 + ", interval " + waveIntervalSeconds + "s)");

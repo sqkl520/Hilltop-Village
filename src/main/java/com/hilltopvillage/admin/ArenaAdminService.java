@@ -592,6 +592,17 @@ public final class ArenaAdminService {
     }
 
     /**
+     * arenas.yml 的定义管理器（同时持有共享闸门与 registry）。
+     *
+     * <p>拿到它就能用 {@link ArenaManager#writeDeploymentAndReload} 这条唯一写入口，
+     * 本类因此不必自己再持有闸门去 {@code gate.write}。为 null 时调用方按「文件不可用」处理。</p>
+     */
+    private ArenaManager definitions() {
+        MultiArenaManager multi = plugin.getMultiArenaManager();
+        return multi == null ? null : multi.getDefinitionManager();
+    }
+
+    /**
      * 解析竞技场定义（大小写不敏感，与 {@link ArenaRegistry#get(String)} 一致）。
      * 必须先判空/空白：registry 对空白 ID 会抛 {@link IllegalArgumentException} 而不是返回 null。
      */
@@ -757,10 +768,16 @@ public final class ArenaAdminService {
     }
 
     private boolean saveArenas(YamlConfiguration yaml, String path) {
-        YamlFileGate gate = arenasGate();
-        if (gate == null || !gate.write(yaml)) {
-            // 闸门内部已打 SEVERE（拒写 / IO 失败）；这里补上下文（哪个键）让排障更快
-            plugin.getLogger().severe("Failed to write arenas.yml (" + path + "): writes are blocked or the write failed");
+        ArenaManager definitions = definitions();
+        if (definitions == null) {
+            plugin.getLogger().severe("Failed to write arenas.yml (" + path
+                    + "): the arena definition manager is unavailable");
+            return false;
+        }
+        // 唯一写入口（A1）：写盘成功 ⇒ registry 已按新文件重建。
+        // 旧实现只调 reloadAllDeploymentData()，那只刷新活动实例的 AdminDeployManager 内存副本，
+        // 从不到 definitionManager.load() —— 于是「GUI 删了点、下一次 enable 还是按旧定义建实例」。
+        if (!definitions.writeDeploymentAndReload(yaml, path)) {
             return false;
         }
         // 本类改的是磁盘，而每个已启用竞技场的 AdminDeployManager 在构造时缓存了整份 arenas.yml 副本，
