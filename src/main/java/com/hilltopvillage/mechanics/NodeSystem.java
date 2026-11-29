@@ -121,13 +121,18 @@ public class NodeSystem {
      * <p>reload 时同坐标节点沿用原 NodeData，因此受损与已摧毁状态不会被重置；
      * 不再配置或方块材质无效的旧节点会先失效，再从注册表移除。</p>
      *
+     * <p><b>M16：血量上限在复用时必须刷新。</b>旧的复用分支只把已有对象放回，不看配置——
+     * {@code NodeData.maxHealth} 当时是 {@code final}，于是管理员把 {@code nodes.base-health}
+     * 从 100 改成 300 后，已注册节点下一局的 {@code resetToFull()} 仍回到 100。现在复用前比对
+     * 上限，不一致就 {@link NodeData#setMaxHealth(double)} 推进去（它自己会把 currentHealth
+     * 夹到新上限并重算 active）；因此调高上限时当前血量不会被免费回满、调低时也不会超过新上限。</p>
+     *
      * <p><b>文件损坏时保留现有节点</b>（不调 {@code invalidateAndClearNodes()}）：只有「文件不存在」
      * 才是清空语义。同时把路径记入 {@link #NODES_READ_ONLY}，让本进程的所有写入口（含静态写入口）拒写。</p>
      */
     public void loadNodesFromConfig() {
         File nodesFile = new File(gameManager.getPlugin().getDataFolder(), "nodes.yml");
-        if (!nodesFile.exists()) {
-            // 文件「不存在」有两种成因：① 从未部署过（正常，清空）；② 本次读盘失败被隔离成
+        if (!nodesFile.exists()) {            // 文件「不存在」有两种成因：① 从未部署过（正常，清空）；② 本次读盘失败被隔离成
             // nodes.yml.corrupt。后者不能当成「空配置」——那会在 reloadnodes / 开局时把内存里的
             // 节点静默清掉（而磁盘上的坏文件已被改名，看起来像「数据丢了」）。因此只读锁存在时早退。
             if (NODES_READ_ONLY.contains(nodesFile.getAbsolutePath())) {
@@ -212,6 +217,10 @@ public class NodeSystem {
             if (nodeData == null) {
                 nodeData = new NodeData(loc, baseHealth);
                 nodes.put(loc, nodeData);
+            } else if (nodeData.getMaxHealth() != baseHealth) {
+                // M16：config 里 nodes.base-health 改过了 → 把新上限推进已有对象。
+                // 只更新上限，不动 currentHealth/active 的语义由 setMaxHealth 负责（clamp + 重算 active）。
+                nodeData.setMaxHealth(baseHealth);
             }
 
             // 保留现有健康值与 active 状态，仅修复活跃索引的一致性
@@ -723,6 +732,18 @@ public class NodeSystem {
         return actualDamage;
     }
 
+    /**
+     * 修复节点。
+     *
+     * <p><b>M2：计数必须写在两条路径的汇合处。</b>旧实现把 {@code data.addNodeRepaired()} 只放在
+     * 「已摧毁 → 复活」分支里，而玩家<b>最常见</b>的行为是修一个还活着、只是掉血的节点 ——
+     * 那条路径成功返回 true（{@code NodeListener} 据此扣掉材料）却一次都不记数。于是
+     * {@code ArenaInstance} 的结算摘要、{@code /hilltop stats} 与 NODES 排行榜三处都永远显示 0。
+     * 现在 {@code addNodeRepaired()} 在 {@code node.repair()} 之后只写一次，复活分支不再重复计数
+     * （把旧的那一次删掉，否则复活会记 2）。</p>
+     *
+     * @return true 表示这次调用真的修复了血量（调用方据此扣材料）；false 表示无需修复或参数非法
+     */
     public boolean repairNode(Location location, Player player, double repairAmount) {
         NodeData node = getNodeAt(location);
         if (node == null || !Double.isFinite(repairAmount) || repairAmount <= 0) return false;
@@ -731,13 +752,8 @@ public class NodeSystem {
             node.repair(repairAmount);
             if (!node.isActive()) return false;
             activeNodes.add(node);
+            recordRepair(player);
 
-            // P2-20（M-19 同族防御）：非参赛玩家（playerDataMap 无此人）理论上已被
-            // NodeListener 的入口判空拦下，这里再做一层判空，杜绝跨入口的 NPE。
-            PlayerData data = gameManager.getPlayerData(player);
-            if (data != null) {
-                data.addNodeRepaired();
-            }
             LanguageManager lang = gameManager.getPlugin().getLanguageManager();
             for (UUID pid : gameManager.getPlayers()) {
                 Player p = Bukkit.getPlayer(pid);
@@ -757,8 +773,22 @@ public class NodeSystem {
         }
 
         node.repair(repairAmount);
+        recordRepair(player);
         node.getLocation().getWorld().playSound(node.getLocation(), Sound.BLOCK_ENCHANTMENT_TABLE_USE, 0.5f, 1.2f);
         return true;
+    }
+
+    /**
+     * 记一次「成功修复」到玩家的本局战报（M2 的两条路径共用）。
+     *
+     * <p>P2-20（M-19 同族防御）：非参赛玩家（{@code playerDataMap} 无此人）理论上已被
+     * {@code NodeListener} 的入口判空拦下，这里再做一层判空，杜绝跨入口的 NPE。</p>
+     */
+    private void recordRepair(Player player) {
+        PlayerData data = gameManager.getPlayerData(player);
+        if (data != null) {
+            data.addNodeRepaired();
+        }
     }
 
     /**
@@ -954,7 +984,7 @@ public class NodeSystem {
     public static class NodeData {
         private final Location location;
         private double currentHealth;
-        private final double maxHealth;
+        private double maxHealth;
         private boolean active;
 
         private NodeData(Location location, double maxHealth) {
@@ -978,6 +1008,29 @@ public class NodeSystem {
 
         public boolean isActive() {
             return active;
+        }
+
+        /**
+         * 更新血量上限（M16，仅供 {@link NodeSystem#loadNodesFromConfig()} 在配置改动时调用）。
+         *
+         * <p><b>为什么不能只改上限：</b>{@code currentHealth} 是绝对值而不是比例。调高上限时若
+         * 不动当前血量，下一局的 {@link #resetToFull()} 会回到新上限（正确），但本局现场里
+         * 那个「100/300」的残血节点其实是被免费削弱的；调低上限时若不动当前血量，
+         * {@code currentHealth > maxHealth} 会让 {@code isNodeFull()} 与 {@code repair()} 的
+         * {@code Math.min} 行为都不自洽。因此这里把 currentHealth 夹到 {@code [0, newMax]}。</p>
+         *
+         * <p><b>为什么必须重算 active：</b>调低上限可能夹到 0（例如 100/100 的满血节点被改成
+         * 上限 0 以外的极端值），此时节点实际上已经「血量归零」。而不重算 active 会让它留在
+         * {@link #activeNodes} 里，AI 仍把它当有效目标、玩家仍能为一个 0 血节点扣材料。</p>
+         *
+         * <p>非有限或 ≤0 的新上限一律忽略并保留旧值：{@code nodes.base-health} 的读盘侧没有
+         * 归一化保证，一个 {@code .nan} 会把 {@code Math.min} 也污染成 NaN。</p>
+         */
+        private void setMaxHealth(double newMaxHealth) {
+            if (!Double.isFinite(newMaxHealth) || newMaxHealth <= 0) return;
+            this.maxHealth = newMaxHealth;
+            this.currentHealth = Math.min(currentHealth, newMaxHealth);
+            this.active = currentHealth > 0;
         }
 
         private void deactivate() {
