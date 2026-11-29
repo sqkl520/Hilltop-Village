@@ -125,12 +125,26 @@ public class NodeSystem {
      * {@code NodeData.maxHealth} 当时是 {@code final}，于是管理员把 {@code nodes.base-health}
      * 从 100 改成 300 后，已注册节点下一局的 {@code resetToFull()} 仍回到 100。现在复用前比对
      * 上限，不一致就 {@link NodeData#setMaxHealth(double)} 推进去（它自己会把 currentHealth
-     * 夹到新上限并重算 active）；因此调高上限时当前血量不会被免费回满、调低时也不会超过新上限。</p>
+     * 夹到新上限并重算 active）；因此调高上限时当前血量不会被免费回满、调低时也不会超过新上限。
+     * 前提是 {@code baseHealth} 本身得是新的——所以本方法开头先 {@link #loadConfig()}，
+     * 否则比对的是构造期缓存的旧值，整个修复等于没做（开局路径里 {@code applyAllBuffs} 虽然
+     * 也会刷新，但它排在本方法与 {@code resetAllNodes} <b>之后</b>，救不回已复位的那一局）。</p>
      *
      * <p><b>文件损坏时保留现有节点</b>（不调 {@code invalidateAndClearNodes()}）：只有「文件不存在」
      * 才是清空语义。同时把路径记入 {@link #NODES_READ_ONLY}，让本进程的所有写入口（含静态写入口）拒写。</p>
+     *
+     * <p><b>L29：世界未加载时不清空注册表。</b>下面逐条比对世界名的循环在 {@code gameWorld == null}
+     * 时对<b>每一个</b>条目都 {@code continue}，于是「已配置坐标」集合为空，紧接着的失效循环会把
+     * 内存里的节点全部 deactivate 并移除——表现为「改完 arenas.yml 的世界名（或世界尚未加载就
+     * reloadnodes），重启后节点全丢」。而世界未加载时本来就无法校验方块材质（{@code loc.getBlock()}
+     * 需要世界），因此这时的正确语义是「保留现场、等世界恢复后再读」，也就是早退。</p>
      */
     public void loadNodesFromConfig() {
+        // M16：先刷新一次配置快照 —— 下面复用节点时要比对 baseHealth，读构造期缓存会让
+        // 「管理员改了 nodes.base-health」这条修复完全失效。（loadConfig 只读 GameConfig，
+        // 不碰注册表，重入安全。）
+        loadConfig();
+
         File nodesFile = new File(gameManager.getPlugin().getDataFolder(), "nodes.yml");
         if (!nodesFile.exists()) {            // 文件「不存在」有两种成因：① 从未部署过（正常，清空）；② 本次读盘失败被隔离成
             // nodes.yml.corrupt。后者不能当成「空配置」——那会在 reloadnodes / 开局时把内存里的
@@ -170,6 +184,15 @@ public class NodeSystem {
         List<Map<?, ?>> nodeList = config.getMapList("nodes");
         Set<Location> configuredLocations = new LinkedHashSet<>();
 
+        // L29：世界未加载时无法校验方块材质，逐条比对也必然全部落空 —— 若照常走完，下面的
+        // 「失效不再配置的旧节点」循环会把整个注册表清空。早退即可：世界恢复后的下一次读盘
+        // 会正常完成（arena 启用 / 开局都会再调一次本方法）。
+        if (gameManager.getGameWorld() == null) {
+            logger.warning("nodes.yml reload skipped: this arena's world is not loaded yet; keeping the current "
+                    + nodes.size() + " node(s)");
+            return;
+        }
+
         for (Map<?, ?> nodeMap : nodeList) {
             try {
                 String worldName = (String) nodeMap.get("world");
@@ -177,8 +200,7 @@ public class NodeSystem {
                 double y = ((Number) nodeMap.get("y")).doubleValue();
                 double z = ((Number) nodeMap.get("z")).doubleValue();
 
-                if (gameManager.getGameWorld() == null
-                        || !gameManager.getGameWorld().getName().equalsIgnoreCase(worldName)) {
+                if (!gameManager.getGameWorld().getName().equalsIgnoreCase(worldName)) {
                     continue;
                 }
 

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -16,17 +17,21 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.bukkit.Location;
+import org.bukkit.entity.Player;
 import org.bukkit.Material;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.mockbukkit.mockbukkit.entity.PlayerMock;
 import org.mockbukkit.mockbukkit.world.WorldMock;
 
 import com.hilltopvillage.HilltopVillagePlugin;
 import com.hilltopvillage.config.ConfigManager;
 import com.hilltopvillage.config.GameConfig;
 import com.hilltopvillage.core.GameManager;
+import com.hilltopvillage.core.PlayerData;
 import com.hilltopvillage.testsupport.MockBukkitTestBase;
 
 /**
@@ -56,17 +61,20 @@ class NodeSystemTest extends MockBukkitTestBase {
     private WorldMock world;
     private File nodesFile;
     private NodeSystem system;
+    /** 生效配置（M16 的用例要改 base-health 再重读） */
+    private GameConfig config;
+    private GameManager gameManager;
 
     @BeforeEach
     void setUp() {
         logger = Logger.getLogger("node-test-" + System.nanoTime());
-        GameConfig config = new GameConfig();
+        config = new GameConfig();
         config.setNodeBaseHealth(100.0);
 
         HilltopVillagePlugin plugin = MechanicsFixtures.mockPlugin(logger, dataFolder.toFile(), config);
         world = server.addSimpleWorld(WORLD);
 
-        GameManager gameManager = mock(GameManager.class);
+        gameManager = mock(GameManager.class);
         // 先赋局部变量再 thenReturn（同 MechanicsFixtures 注释里的 Mockito 重入坑）
         ConfigManager configManager = plugin.getConfigManager();
         when(gameManager.getConfigManager()).thenReturn(configManager);
@@ -291,5 +299,228 @@ class NodeSystemTest extends MockBukkitTestBase {
         assertNotNull(system.getNodeAt(withAngle),
                 "节点查找必须按整数方块坐标归一化；带 yaw/pitch 的玩家位置查不到节点会让修复交互失效");
         assertNull(system.getNodeAt(new Location(world, NODE_X + 5, NODE_Y, NODE_Z)));
+    }
+
+    // ---------------------------------------------------------------- 6. 全量审计 W3
+
+    /**
+     * <b>M2</b>：修复计数必须覆盖两条路径。
+     *
+     * <p>旧实现只在「已摧毁 → 复活」分支调 {@code addNodeRepaired()}，而玩家最常见的行为是修
+     * 一个还活着只是掉血的节点 —— 那条路径返回 true（{@code NodeListener} 据此扣掉材料）
+     * 却一次都不记数。该统计在结算摘要、{@code /hilltop stats} 与 NODES 排行榜三处可见，
+     * 所以「最常做的事永远记 0」。这里同时把两条路径的计数各断言一次，加上「满血不计数」
+     * 的反向对照 —— 一条只测总量的用例抓不到「复活记两次」这种修正过头的实现。</p>
+     */
+    @Nested
+    @DisplayName("M2：修复计数覆盖两条路径")
+    class RepairCounting {
+
+        private PlayerMock healer;
+        private PlayerData healerData;
+
+        @BeforeEach
+        void rigHealer() {
+            healer = server.addPlayer("Healer");
+            healer.teleport(new Location(world, NODE_X, NODE_Y + 1, NODE_Z));
+            healerData = new PlayerData(healer.getUniqueId());
+            when(gameManager.getPlayerData(any(Player.class))).thenReturn(healerData);
+            when(gameManager.getPlayers()).thenReturn(java.util.Set.of(healer.getUniqueId()));
+        }
+
+        @Test
+        @DisplayName("★ 修「活跃但受损」节点也计数（M2 的主体：这是最常见的一条路径）")
+        void repairingADamagedActiveNodeCounts() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+            assertEquals(30.0, system.damageNode(nodeLocation(NODE_X, NODE_Y, NODE_Z), 30.0));
+            assertEquals(1, system.getActiveCount(), "前置条件：节点仍须是活跃的（受损但未摧毁）");
+            assertEquals(0, healerData.getNodesRepaired(), "前置条件：还没修过");
+
+            assertTrue(system.repairNode(nodeLocation(NODE_X, NODE_Y, NODE_Z), healer, 20.0),
+                    "活跃受损节点必须真的被修复（返回 true 才会扣材料）");
+
+            assertEquals(1, healerData.getNodesRepaired(),
+                    "★ 修「活跃但受损」节点必须计 1 次。旧实现只在复活分支计数，"
+                            + "于是材料被扣、结算摘要与排行榜永远是 0");
+        }
+
+        @Test
+        @DisplayName("复活已摧毁节点计 1 次，且【不】因移到汇合处而记成 2")
+        void revivingADestroyedNodeCountsExactlyOnce() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+            system.damageNode(nodeLocation(NODE_X, NODE_Y, NODE_Z), 1e9);
+            assertEquals(0, system.getActiveCount(), "前置条件：节点应已被摧毁");
+
+            assertTrue(system.repairNode(nodeLocation(NODE_X, NODE_Y, NODE_Z), healer, 1e9),
+                    "足量修复应把节点救回来");
+
+            assertEquals(1, healerData.getNodesRepaired(),
+                    "复活路径只能计 1 次。把 addNodeRepaired 移到汇合处却忘了删旧那一次的实现，"
+                            + "会让复活记 2 —— 这条就是抓它的");
+        }
+
+        @Test
+        @DisplayName("满血节点不修复、不计数（P2-20 反向对照）")
+        void fullNodeNeitherRepairsNorCounts() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+
+            assertFalse(system.repairNode(nodeLocation(NODE_X, NODE_Y, NODE_Z), healer, 50.0),
+                    "满血节点必须返回 false，让 NodeListener 不扣材料");
+            assertEquals(0, healerData.getNodesRepaired(),
+                    "没真的修就不该计数 —— 否则「右键满血节点」成了刷统计的手段");
+        }
+    }
+
+    /**
+     * <b>M16</b>：{@code nodes.base-health} 改动必须到达已注册节点。
+     *
+     * <p>旧实现里 {@code NodeData.maxHealth} 是 {@code final}，复用分支不刷新，于是管理员把
+     * 100 改成 300 后下一局仍按 100 恢复 —— 唯一办法是删 nodes.yml 重新部署。修复加的是
+     * {@code setMaxHealth}，它同时负责把 currentHealth 夹到新上限并重算 active；本组用例
+     * 正是按这三个语义逐条断言的。</p>
+     */
+    @Nested
+    @DisplayName("M16：配置改 base-health 后已注册节点同步")
+    class MaxHealthRefresh {
+
+        /** 把节点配置写成新上限并触发一次 loadNodesFromConfig（不重开对局）。 */
+        private void reloadWithBaseHealth(double newMax) {
+            config.setNodeBaseHealth(newMax);
+            system.loadNodesFromConfig();
+        }
+
+        @Test
+        @DisplayName("★ 调高上限：maxHealth 跟着变，下一局 resetAllNodes 回满到新值")
+        void raisingTheCapReachesRegisteredNodes() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+            assertEquals(100.0, system.getNodeAt(nodeLocation(NODE_X, NODE_Y, NODE_Z)).getMaxHealth());
+
+            reloadWithBaseHealth(300.0);
+
+            NodeSystem.NodeData node = system.getNodeAt(nodeLocation(NODE_X, NODE_Y, NODE_Z));
+            assertEquals(300.0, node.getMaxHealth(),
+                    "★ 配置改了上限，已注册节点的 maxHealth 必须同步。旧实现它是 final，"
+                            + "管理员只能删 nodes.yml 重新部署才生效");
+            system.resetAllNodes();
+            assertEquals(300.0, node.getCurrentHealth(), "下一局开局必须回满到【新】上限 300");
+        }
+
+        @Test
+        @DisplayName("调高上限不白送血量：当前残血保持不变（只夹到新上限）")
+        void raisingTheCapDoesNotHealTheNode() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+            system.damageNode(nodeLocation(NODE_X, NODE_Y, NODE_Z), 40.0);   // 60/100
+
+            reloadWithBaseHealth(300.0);
+
+            assertEquals(60.0, system.getNodeAt(nodeLocation(NODE_X, NODE_Y, NODE_Z)).getCurrentHealth(),
+                    "调高上限后当前血量必须还是 60，不能顺手变成 300 —— "
+                            + "那等于给场上玩家免费修满一次");
+        }
+
+        @Test
+        @DisplayName("调低上限：当前血量被夹到新上限，节点仍在活跃索引里")
+        void loweringTheCapClampsCurrentHealthAndKeepsActive() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));   // 100/100
+
+            reloadWithBaseHealth(30.0);
+
+            NodeSystem.NodeData node = system.getNodeAt(nodeLocation(NODE_X, NODE_Y, NODE_Z));
+            assertEquals(30.0, node.getMaxHealth());
+            assertEquals(30.0, node.getCurrentHealth(),
+                    "调低上限时当前血量必须夹到 30。留着 100 会让 isNodeFull() 与 repair() 的 "
+                            + "Math.min 都自相矛盾（血量高于上限）");
+            assertTrue(node.isActive(), "血量仍 > 0，节点必须是活跃的");
+            assertEquals(1, system.getActiveCount(), "活跃索引必须与 isActive() 一致");
+        }
+    }
+
+    /**
+     * <b>L29</b>：多节点 buff 叠加。<b>为什么只有这一条需要新增：</b>单节点路径已由
+     * {@code NodeBuffEffectsConsumerTest} 真实驱动（{@code applyAllBuffs} + {@code performTicks}），
+     * 残留的缺口只是「两个以上节点同时生效」—— 那里 {@code min(active-1, cap)} 的算术才开始分叉。
+     */
+    @Nested
+    @DisplayName("L29：多节点 buff 叠加")
+    class MultiNodeBuffs {
+
+        private PlayerMock buffed;
+
+        @BeforeEach
+        void rigBuffTarget() {
+            buffed = server.addPlayer("Buffed");
+            // 站在第一个节点正上方：三个节点都放在 1 格内，保证 buffRadius 全部命中
+            buffed.teleport(new Location(world, NODE_X, NODE_Y + 1, NODE_Z));
+            when(gameManager.isGameRunning()).thenReturn(true);
+            when(gameManager.getPlayers()).thenReturn(java.util.Set.of(buffed.getUniqueId()));
+            config.getNodeBuffEffects().clear();
+            config.getNodeBuffEffects().put(org.bukkit.potion.PotionEffectType.SPEED, 0);
+            config.setNodeBuffRadius(20.0);
+            config.setNodeBuffRefreshTicks(20);
+        }
+
+        private void addThreeAdjacentNodes() {
+            assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+            assertEquals(0, placeAndAddNode(NODE_X + 1, NODE_Y, NODE_Z));
+            assertEquals(0, placeAndAddNode(NODE_X + 2, NODE_Y, NODE_Z));
+            assertEquals(3, system.getActiveCount(), "前置条件：三个节点都必须活跃");
+        }
+
+        @Test
+        @DisplayName("★ 三节点 cap=3 → amplifier = min(3-1, 3) = 2")
+        void threeNodesReachTheConfiguredCap() {
+            config.setNodeBuffStackCap(3);
+            addThreeAdjacentNodes();
+
+            system.applyAllBuffs();
+            server.getScheduler().performTicks(25);
+            system.stopBuffTask();
+
+            var effect = buffed.getPotionEffect(org.bukkit.potion.PotionEffectType.SPEED);
+            assertNotNull(effect, "站在三个活跃节点旁必须获得增益");
+            assertEquals(2, effect.getAmplifier(),
+                    "★ 三节点 + cap=3 ⇒ amplifier 应为 min(3-1, 3) = 2。"
+                            + "旧测试只注册过一个节点，这条叠加算术从未被驱动过");
+        }
+
+        @Test
+        @DisplayName("★ 三节点但 cap=1 → amplifier 被压在 1（上限真的生效）")
+        void stackCapClampsTheAmplifier() {
+            config.setNodeBuffStackCap(1);
+            addThreeAdjacentNodes();
+
+            system.applyAllBuffs();
+            server.getScheduler().performTicks(25);
+            system.stopBuffTask();
+
+            var effect = buffed.getPotionEffect(org.bukkit.potion.PotionEffectType.SPEED);
+            assertNotNull(effect);
+            assertEquals(1, effect.getAmplifier(),
+                    "★ cap=1 时三节点也只能给到 amplifier 1。若这条与上一条同值，"
+                            + "说明 cap 参数根本没参与运算，叠加是无上限的");
+        }
+    }
+
+    /**
+     * <b>L29 第三条</b>：{@code gameWorld} 为 null 时 {@code loadNodesFromConfig} 必须保留注册表。
+     *
+     * <p>这是部署期与「竞技场世界尚未加载」时唯一安全的语义：{@code NodeSystem:174-177} 的
+     * 世界名比对在 world 为 null 时对每个条目都 continue，若接着把空集合当成「配置里没有节点」
+     * 就会把内存里的注册表清空 —— 表现为「改完 arenas.yml 世界名，重启后节点全丢」。</p>
+     */
+    @Test
+    @DisplayName("★ L29：gameWorld 为 null 时 loadNodesFromConfig 保留现有注册表，不清空")
+    void loadWithNullGameWorldKeepsTheRegistry() {
+        assertEquals(0, placeAndAddNode(NODE_X, NODE_Y, NODE_Z));
+        assertEquals(0, placeAndAddNode(NODE_X + 2, NODE_Y, NODE_Z));
+        assertEquals(2, system.getTotalCount(), "前置条件：应有 2 个已注册节点");
+
+        when(gameManager.getGameWorld()).thenReturn(null);
+        system.loadNodesFromConfig();
+
+        assertEquals(2, system.getTotalCount(),
+                "★ 世界未加载时读盘会把每个条目都按「不属于本世界」跳过 —— 若把这个结果当成"
+                        + "「配置里没有节点」，内存注册表就会被清空（世界恢复后地图变成 0 节点）");
+        assertEquals(2, system.getActiveCount(), "活跃索引也不得被动过");
     }
 }
