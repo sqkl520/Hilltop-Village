@@ -398,7 +398,7 @@ public final class ArenaResetService {
         NodeSystem liveNodes = live == null ? null : live.getNodeSystem();
         if (liveNodes != null) {
             NodeSystem.ClearResult cleared = liveNodes.clearAllNodes();
-            if (!cleared.diskCleared()) {
+            if (!cleared.saved()) {
                 abort(ctx, "nodes", "nodes.yml write was refused or failed while clearing the in-memory node table"
                                 + " (" + cleared.removed() + " node(s) dropped in memory, disk NOT updated)",
                         false, false, onDone);

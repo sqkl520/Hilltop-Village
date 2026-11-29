@@ -427,10 +427,6 @@ public class NodeSystem {
      * @param saved   true = nodes.yml 上属于本竞技场世界的条目也已清空；false = 内存已清但磁盘未清
      */
     public record ClearResult(int removed, boolean saved) {
-        /** 方便调用方写 {@code if (!result.saved())} 的语义化别名。 */
-        public boolean diskCleared() {
-            return saved;
-        }
     }
 
     /**
