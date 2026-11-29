@@ -146,7 +146,8 @@ public class NodeSystem {
         loadConfig();
 
         File nodesFile = new File(gameManager.getPlugin().getDataFolder(), "nodes.yml");
-        if (!nodesFile.exists()) {            // 文件「不存在」有两种成因：① 从未部署过（正常，清空）；② 本次读盘失败被隔离成
+        if (!nodesFile.exists()) {
+            // 文件「不存在」有两种成因：① 从未部署过（正常，清空）；② 本次读盘失败被隔离成
             // nodes.yml.corrupt。后者不能当成「空配置」——那会在 reloadnodes / 开局时把内存里的
             // 节点静默清掉（而磁盘上的坏文件已被改名，看起来像「数据丢了」）。因此只读锁存在时早退。
             if (NODES_READ_ONLY.contains(nodesFile.getAbsolutePath())) {
