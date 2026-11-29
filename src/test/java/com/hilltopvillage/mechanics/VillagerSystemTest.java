@@ -100,6 +100,19 @@ class VillagerSystemTest extends MockBukkitTestBase {
      */
     private boolean chunksLoaded = true;
 
+    /** 本局真正请求过的区块（按请求顺序）。W2-R1 用它当「预载发生了没有」的判别依据。 */
+    private final List<ChunkKey> loadedChunks = new ArrayList<>();
+
+    /** 站在尚未加载区块里的实体（区块坐标 → 实体）：预载之后才对扫描可见。 */
+    private final Map<ChunkKey, Villager> orphansInUnloadedChunks = new LinkedHashMap<>();
+
+    /** 区块坐标的轻量值对象（不依赖 Bukkit 的 World/Chunk 身份判等）。 */
+    private record ChunkKey(int x, int z) {
+        static ChunkKey of(Location location) {
+            return new ChunkKey(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+        }
+    }
+
     @BeforeEach
     void setUp() {
         logger = Logger.getLogger("villager-test-" + System.nanoTime());
@@ -131,8 +144,13 @@ class VillagerSystemTest extends MockBukkitTestBase {
         world = spy(world);
         when(gameManager.getGameWorld()).thenReturn(world);
         when(world.getEntities()).thenReturn(new ArrayList<>());
-        doAnswer(invocation -> {
+        // 一次 stub 同时承担两件事：① 建模「这个位置的区块因此被视为已加载」；
+        // ② W2-R1 的观测点 —— 记下每次请求的区块坐标。
+        // 刻意合成一条：Mockito 对同一方法的两次 doAnswer 是后者覆盖前者，
+        // 拆成两条会让「建模加载」在第二条装上后失效，M19 的既有用例会无端变红。
+        org.mockito.Mockito.doAnswer(invocation -> {
             chunksLoaded = true;
+            loadedChunks.add(ChunkKey.of(invocation.getArgument(0)));
             return invocation.callRealMethod();
         }).when(world).getChunkAt(any(Location.class));
 
@@ -245,8 +263,43 @@ class VillagerSystemTest extends MockBukkitTestBase {
         system.handleVillagerDeath(event);
     }
 
-    // ---------------------------------------------------------------- 1. 分母
+    /**
+     * 部署 {@code count} 只村民，<b>每个位置落在不同区块</b>（每格 16 个方块）。
+     *
+     * <p>W2-R1 专用：只有当坐标逐个跨越区块边界时，「每个位置各预载一次」才与
+     * 「随便预载了一次」在调用计数上可区分（后者对同块坐标会等价）。</p>
+     */
+    private void deployVillagersAcrossChunks(int count) {
+        deployVillagers(count);
+        List<Location> positions = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            // z=0 固定，x 每格 16 ⇒ 区块 (0,0) / (1,0) / (2,0)...
+            positions.add(new Location(world, i * 16, 64, 0));
+        }
+        when(deployManager.getVillagers()).thenReturn(positions);
+        for (int i = 0; i < count; i++) {
+            positions.set(i, new Location(world, i * 16, 64, 0));
+        }
+        loadedChunks.clear();          // deployVillagers 的配置过程不该污染计数
+    }
 
+    /**
+     * 当前对扫描可见的实体 = 实体表里的 + 「所在区块已被预载」的孤儿。
+     *
+     * <p>这正是真实服务端的行为：未加载区块里的实体不会出现在 {@code world#getEntities()} 里。
+     * 有了它，「预载让孤儿可见」才有判别力。</p>
+     */
+    private List<Entity> visibleEntities() {
+        List<Entity> visible = new ArrayList<>(entities.values());
+        for (Map.Entry<ChunkKey, Villager> entry : orphansInUnloadedChunks.entrySet()) {
+            if (loadedChunks.contains(entry.getKey())) {
+                visible.add(entry.getValue());
+            }
+        }
+        return visible;
+    }
+
+    // ---------------------------------------------------------------- 1. 分母
     @Test
     @DisplayName("分母不随阵亡递减：部署 3 只、死 1 只后仍是 3，存活 2")
     void totalCountDoesNotShrinkWhenVillagerDies() {
@@ -485,6 +538,70 @@ class VillagerSystemTest extends MockBukkitTestBase {
         verify(residue).remove();
         assertEquals(1, system.getAliveCount(),
                 "接管不得改变账本：残留若被补登记，本局分母与全灭判定就都错了");
+    }
+
+    // ---------------------------------------------------------------- 4b. spawnAll 的区块预载（W2-R1）
+
+    /**
+     * <b>W2-R1：{@code spawnAll()} 必须对每个村民位置请求一次区块。</b>
+     *
+     * <p><b>缺陷原貌：</b>M19 的整个机制靠「先预载区块，再扫全量」——未加载区块里的同标记残留
+     * 对 {@code world#getEntities()} 不可见，不预载就清不掉，于是上一局崩溃后留下的孤儿会在同坐标
+     * 再叠一只（跨局重复村民）。审计把「{@code spawnAll} 对每个村民位置 {@code getChunkAt} 强制加载」
+     * 直接写成了修复内容。</p>
+     *
+     * <p><b>为什么原有的三条 M19 用例抓不住它：</b>它们的 {@code chunkLoaded} 只是一个布尔，
+     * {@code spawnAll} 根本不读它 —— 删掉预载循环，三条照旧全绿。也就是说这条「每局必现」的修复
+     * 在测试里完全不存在，谁重构掉了预载都不会有人发现。</p>
+     *
+     * <p><b>判别方式：</b>不数「有没有调过」——那太弱（{@code clearAll()} 自己也会预载一次）。
+     * 让部署坐标<b>逐个跨越区块边界</b>（每格 16 个方块），于是预载只能由「每个位置各请求一次」
+     * 产生正好 {@code count} 次调用；同时把 {@code chunkLoaded} 建模成
+     * 「只有这些坐标的区块算加载过」，并断言预载结束后每一个位置都已加载。
+     * 删掉预载循环后计数为 0、且坐标全部未加载 —— 两条断言同时红。</p>
+     */
+    @Test
+    @DisplayName("★ W2-R1：spawnAll 对每个村民位置各预载一次区块（跨区块坐标，计数可判别）")
+    void spawnAllPreloadsTheChunkAtEachVillagerPosition() {
+        // 每格 16 个方块 ⇒ 每个位置落在不同的区块里。没有预载时 spawnEntity 也不会碰到 getChunkAt
+        // （实测 MockBukkit 的 spawnEntity 不经过它），所以计数只能来自预载本身。
+        deployVillagersAcrossChunks(3);
+
+        system.spawnAll();
+
+        assertEquals(List.of(new ChunkKey(0, 0), new ChunkKey(1, 0), new ChunkKey(2, 0)),
+                new ArrayList<>(loadedChunks),
+                "★ W2-R1：三个部署位置各在一个独立区块里，spawnAll 必须把这 3 个区块全部请求一次。"
+                        + "实际：" + loadedChunks + "。空集合 = 预载循环被删/被绕过，"
+                        + "而未加载区块里的残留对 getEntities() 不可见 —— 跨局重复村民的 bug 会静默回来");
+    }
+
+    /**
+     * W2-R1 的「预载让孤儿可见」这一半：预载之后再扫，孤儿必须真的被删。
+     *
+     * <p>与上一条互补：上一条守「有没有预载」，这一条守「预载是否真的让清理看得到东西」。
+     * {@code world#getEntities()} 在这份夹具里由 {@code entities} 表 + 已加载区块共同决定 ——
+     * 预载之前那个坐标的孤儿不在返回值里。</p>
+     */
+    @Test
+    @DisplayName("★ W2-R1：位于未加载区块的孤儿，预载之后才会被 cleanupOrphans 清掉")
+    void orphanInAnUnloadedChunkBecomesVisibleAfterPreload() {
+        deployVillagersAcrossChunks(1);          // 部署位置 = (0,64,0)，属区块 (0,0)
+        Villager orphan = mock(Villager.class);
+        when(orphan.getUniqueId()).thenReturn(UUID.randomUUID());
+        PersistentDataContainer marker = mock(PersistentDataContainer.class);
+        when(orphan.getPersistentDataContainer()).thenReturn(marker);
+        when(marker.has(any(NamespacedKey.class), eq(PersistentDataType.BYTE))).thenReturn(true);
+        // 孤儿站在**与部署位置同一个区块**里 —— 这正是 M19 描述的真实来源：
+        // 上一局在同一批村民坐标上留下、因崩溃/强杀而残留在未加载区块里的同标记实体。
+        // 它只有在 spawnAll 把该区块拉起来之后，才会出现在 world#getEntities() 的返回值里。
+        orphansInUnloadedChunks.put(new ChunkKey(0, 0), orphan);
+        // getEntities 只返回「已加载区块」里的实体：模拟未加载区块对扫描不可见
+        when(world.getEntities()).thenAnswer(invocation -> new ArrayList<>(visibleEntities()));
+
+        system.spawnAll();
+
+        verify(orphan).remove();
     }
 
     // ---------------------------------------------------------------- 5. 生成健壮性（M19 / M20）
