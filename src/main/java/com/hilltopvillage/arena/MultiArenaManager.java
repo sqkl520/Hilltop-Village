@@ -924,7 +924,7 @@ public class MultiArenaManager {
     }
 
     /**
-     * 重读 arenas.yml 里的竞技场定义（只重建 registry，不重启、不重建任何活动实例、不启用任何场）。
+     * 重读 arenas.yml 里的竞技场定义，并把 {@code enabled} 的**翻转**立即应用（入队 / 退役）。
      *
      * <p><b>安全性（为什么可以在对局进行中调用）：</b>{@link ArenaInstance} 在构造时就把
      * {@link ArenaDefinition} 存成自己的 {@code volatile definition} 快照（见
@@ -935,17 +935,83 @@ public class MultiArenaManager {
      * 「之后新建的实例」与「之后按 ID / 世界解析到的命令目标」，与
      * {@code SetupWizard#finishDeployment} 早已在用的路径完全一致。</p>
      *
-     * <p>本方法刻意<b>不</b>把任何竞技场放进启用队列：那属于 {@code /hilltop reloadconfig}
-     * 的恢复语义（见 {@code HilltopCommandHandler}），向导部署完成时也调用本方法，
+     * <p><b>L4：{@code enabled} 的翻转必须立即生效。</b>旧实现只重建 registry，而
+     * {@code /hilltop reloadconfig} 的恢复性入队被 {@code arenasBefore == 0} 门控
+     * （只有「本进程此前 0 个定义」才重新入队，见 {@code HilltopCommandHandler}），
+     * 因此日常改完 {@code enabled: true} 后执行 reloadconfig，竞技场<b>永远不会</b>入队 ——
+     * 而文案却承诺「改完执行 reloadconfig 即可生效」。现在按「新旧 registry 的 enabled 差异」
+     * 精确应用翻转：只有管理员真的在文件里改了这一个布尔值才会入队 / 退役。</p>
+     *
+     * <p><b>为什么只认「翻转」而不是「定义里写着 true 却没有实例」</b>：后者会把管理员运行期
+     * {@code /hilltop disable} 掉的竞技场在每一次 reloadconfig 时悄悄打开 —— 那正是
+     * {@code arenasBefore == 0} 那道安全闸要防的事。{@code /hilltop disable} 不改文件，
+     * 因此「文件里的值变了」与「管理员运行期关过它」在翻转判定下天然可区分。</p>
+     *
+     * <p>新出现的竞技场（旧 registry 里没有该 ID）不在这里入队：与启动时一样，
+     * 是否自动启用由 {@code settings.auto-start-arenas} 与管理员显式 {@code /hilltop enable} 决定，
+     * 也给管理员留出「先补完部署再开局」的机会。</p>
+     *
+     * <p>本方法刻意<b>不</b>把任何竞技场无条件放进启用队列：向导部署完成时也调用本方法，
      * 不能被连带启用无关竞技场。</p>
      *
      * @return 重载后 registry 里的定义数量（arenas.yml 仍不可用时为 0）
      */
     public int reloadDefinitions() {
+        // 翻转判定必须在 reload() 之前取快照：reload() 会整体替换 registry 里的定义对象
+        Map<String, Boolean> enabledBefore = new LinkedHashMap<>();
+        for (ArenaDefinition definition : definitionManager.getRegistry().list()) {
+            enabledBefore.put(definition.getId(), definition.isEnabled());
+        }
+
         definitionManager.reload();
         int loaded = definitionManager.getRegistry().size();
-        plugin.getLogger().info("Reloaded arena definitions (" + loaded + " loaded)");
+        int flipped = applyEnabledFlips(enabledBefore);
+        plugin.getLogger().info("Reloaded arena definitions (" + loaded + " loaded)"
+                + (flipped == 0 ? "" : ", applied " + flipped + " 'enabled' change(s)"));
         return loaded;
+    }
+
+    /**
+     * 把 registry 里 {@code enabled} 相对旧快照的翻转应用到运行时状态。
+     *
+     * <p>{@code false → true} 走 {@link #enableArena(String)}（串行启用队列，世界仍在退役隔离窗口内
+     * 时自动排队重试）；{@code true → false} 走 {@link #disableArena(String)}（内部完成踢人 /
+     * 归还背包 / 退役隔离登记）。两者都不直接操作实例，因此对局进行中的实例只会被
+     * {@code disableArena} 拒绝 —— 此时如实打一条 WARNING 说明「本局打完后才生效」，不留静默。</p>
+     *
+     * @param enabledBefore 重载前各竞技场的 {@code enabled} 值（ID → 值）
+     * @return 实际应用了翻转的竞技场数量
+     */
+    private int applyEnabledFlips(Map<String, Boolean> enabledBefore) {
+        int applied = 0;
+        for (ArenaDefinition definition : definitionManager.getRegistry().list()) {
+            String arenaId = definition.getId();
+            Boolean before = enabledBefore.get(arenaId);
+            // 旧 registry 里没有 = 新增竞技场：与启动语义一致，等 auto-start 或显式 enable 处理
+            if (before == null || before == definition.isEnabled()) continue;
+
+            if (definition.isEnabled()) {
+                if (enableArena(arenaId)) {
+                    applied++;
+                    plugin.getLogger().info("arenas.yml now enables " + arenaId
+                            + ": added it to the enable queue (this reload takes effect immediately)");
+                }
+                // enableArena 被拒时自己已打 WARNING 点名原因（缺 core / 世界冲突 / 未加载）
+            } else {
+                String result = disableArena(arenaId);
+                applied++;
+                if ("arena-disable-in-progress".equals(result)) {
+                    // 对局进行中不能踢人：本局照旧打完，之后不再自动启用
+                    plugin.getLogger().warning("arenas.yml now disables " + arenaId
+                            + ", but a match is in progress: the instance keeps running this game"
+                            + " and will not be re-enabled afterwards (run /hilltop stop to end it now)");
+                } else {
+                    plugin.getLogger().info("arenas.yml now disables " + arenaId + ": " + result
+                            + " (this reload takes effect immediately)");
+                }
+            }
+        }
+        return applied;
     }
 
     /**

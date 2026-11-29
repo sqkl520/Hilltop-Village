@@ -123,7 +123,10 @@ public final class ArenaResetService {
      * @param dataCleared         部署数据（arenas.yml）是否已清空
      * @param nodesCleared        重置结束后该世界的节点是否仍处于「已清空」状态（本来就没有节点也为 true）；
      *                            第 8 步失败后若节点回滚成功则置 false
-     * @param shopNpcCleared      是否确实清掉了一个「已配置的」商店 NPC（本来就没有 → false）
+     * @param shopNpcCleared      是否清掉了一个商店 NPC 位置：第 7 步 despawn 掉了实体，**或**
+     *                            arenas.yml 里确实配置了位置且本次重置删掉了部署数据。
+     *                            两个证据取并集（见 {@code outcome(...)} 的注释）—— 单取 registry
+     *                            快照正是 L55 的撒谎来源，单取「实体被删」会漏掉「实体根本没生成」的情形。
      * @param mapRestored         地图方块是否已完整回滚（含「本来就无需回滚」的情形）
      * @param mapRestoreSkipped   是否跳过了地图回滚（无需回滚，或世界未加载无法回滚）
      * @param reinstated          是否成功把竞技场重新放回启用队列。
@@ -160,16 +163,51 @@ public final class ArenaResetService {
             ReinstateSkip reinstateSkipped
     ) {}
 
-    /** 一次重置的不可变上下文（准入通过后创建，供完成 / 中止路径复用） */
-    private record ResetCtx(
-            String arenaId,
-            String world,
-            boolean worldLoaded,
-            boolean wasReady,
-            boolean hadShopNpc,
-            int pendingBlocksBefore,
-            long startedAt
-    ) {}
+    /**
+     * 一次重置的上下文（准入通过后创建，供完成 / 中止路径复用）。
+     *
+     * <p><b>为什么不是 record</b>：{@code shopNpcDespawned} 是第 7 步<b>之后</b>才知道的事实，
+     * 而前 6 步的中止路径（第 5 步 nodes）已经需要这个上下文对象。做成不可变 record 就只有两条路：
+     * 让每条中止路径各自多传一个 boolean（7 个调用点、参数表更长），或者在第 5 步之前就去删
+     * 商店 NPC —— 后者会在 nodes 中止时留下「竞技场被重新启用但商店 NPC 实体已被删掉」的洞。
+     * 因此只把这一个「观测结果」做成可变字段，其余仍然 final。</p>
+     *
+     * @param hadShopNpc registry 快照里的「已配置商店 NPC」——**只用于日志与诊断**，
+     *                   不再进 {@link Outcome#shopNpcCleared()}（见 L55）
+     */
+    private static final class ResetCtx {
+
+        private final String arenaId;
+        private final String world;
+        private final boolean worldLoaded;
+        private final boolean wasReady;
+        private final boolean hadShopNpc;
+        private final int pendingBlocksBefore;
+        private final long startedAt;
+        /** 第 7 步是否真的清掉了一个实体：{@link Outcome#shopNpcCleared()} 的唯一来源 */
+        private boolean shopNpcDespawned;
+
+        private ResetCtx(String arenaId, String world, boolean worldLoaded, boolean wasReady,
+                         boolean hadShopNpc, int pendingBlocksBefore, long startedAt) {
+            this.arenaId = arenaId;
+            this.world = world;
+            this.worldLoaded = worldLoaded;
+            this.wasReady = wasReady;
+            this.hadShopNpc = hadShopNpc;
+            this.pendingBlocksBefore = pendingBlocksBefore;
+            this.startedAt = startedAt;
+        }
+
+        String arenaId() { return arenaId; }
+        String world() { return world; }
+        boolean worldLoaded() { return worldLoaded; }
+        boolean wasReady() { return wasReady; }
+        boolean hadShopNpc() { return hadShopNpc; }
+        int pendingBlocksBefore() { return pendingBlocksBefore; }
+        long startedAt() { return startedAt; }
+        boolean shopNpcDespawned() { return shopNpcDespawned; }
+        void markShopNpcDespawned(boolean despawned) { this.shopNpcDespawned = despawned; }
+    }
 
     // ========== 查询 ==========
 
@@ -320,7 +358,15 @@ public final class ArenaResetService {
         //    这里按「实体所在世界 == 本竞技场世界」精确清掉它。
         //    ⚠️ 绝不能改用 NpcManager.cleanupOrphans()：那会删掉所有世界的商店 NPC，
         //    包括大厅与其它竞技场的（商店是插件级单例，位置在哪个世界就归哪个竞技场）。
-        if (despawnOwnShopNpc(world)) {
+        //
+        //    L55：返回值必须接进 Outcome，不能只进日志。旧实现里 "是否清掉了商店" 完全取自
+        //    registry 快照（ResetCtx.hadShopNpc），而两个写路径此前只刷 deploy manager 不刷
+        //    registry —— 于是「Cleared the shop NPC location」这条播报双向都可能撒谎。
+        //    A1 修好写入口后 registry 已经可信，但这里仍以**实际清掉的实体**为准：
+        //    它是这一步唯一能被观察到的事实，而不是一份可能被外部编辑甩开的快照。
+        boolean shopNpcDespawned = despawnOwnShopNpc(world);
+        ctx.markShopNpcDespawned(shopNpcDespawned);
+        if (shopNpcDespawned) {
             plugin.getLogger().info(LOG + "shop-npc-despawned arena=" + arenaId + " world=" + world);
         }
 
@@ -568,7 +614,14 @@ public final class ArenaResetService {
         return new Outcome(ctx.arenaId(),
                 dataCleared,
                 nodesCleared,
-                ctx.hadShopNpc() && dataCleared,
+                // L55：「是否清掉了商店」不能只取 registry 快照（ctx.hadShopNpc()）—— 两个 shop-npc
+                // 写路径此前只刷 deploy manager 不刷 registry，于是这条播报在「清了却报没清」与
+                // 「没清却报清了」两个方向都会撒谎。现在取两个**独立的**证据之并集：
+                // ① 第 7 步确实 despawn 掉了一个站在本竞技场世界的实体（可观察的事实）；
+                // ② arenas.yml 里确实写着这个位置、且本次重置真的把部署数据删掉了（dataCleared）。
+                // 只取 ① 会漏掉「配置里有位置、但实体没生成出来」这种常见情形（世界未加载 /
+                // respawnFromConfig 失败），而那正是「已清除商店 NPC 位置」这句文案要覆盖的。
+                ctx.shopNpcDespawned() || (ctx.hadShopNpc() && dataCleared),
                 mapRestored,
                 mapRestoreSkipped,
                 reinstated,

@@ -424,13 +424,16 @@ public class HilltopCommandHandler {
                     // 少了这一步，被隔离过的 arenas.yml 会出现「闸门已解封、文件可写，但 registry 仍是空集」
                     // 的三态并存：玩家 join 报 no-arenas-available、管理员 enable 报 arena-not-found，
                     // 唯一出路是重启——而 YamlFileGate 的恢复指引恰好告诉管理员 reloadconfig 就够了。
-                    // reloadDefinitions 只重建定义、不重建活动实例，见其 javadoc 的安全性说明。
+                    // reloadDefinitions 重建定义、并按 enabled 的翻转入队 / 退役（L4），
+                    // 但不会重建活动实例，见其 javadoc 的安全性说明。
                     int loadedArenas = arenaManager.reloadDefinitions();
                     // 死局恢复：本进程此前一个定义都没有（arenas.yml 被隔离 → registry 被清空），
                     // 现在读回来了。只重建 registry 玩家仍然 join 不到任何场（joinArena 查的是
                     // 活动实例），所以要按重启时的同一套语义把 enabled 的竞技场重新入队。
                     // 条件里的 arenasBefore == 0 是安全闸：日常 reloadconfig（registry 本来就是非空）
                     // 绝不会把管理员运行期 /hilltop disable 掉的竞技场悄悄打开。
+                    // L4 之后「日常改了 enabled: true 却不入队」的死角由 reloadDefinitions 的
+                    // 翻转判定补上（它只认文件里的值真的变了，因此不会误开运行期 disable 掉的场）。
                     if (arenasBefore == 0 && loadedArenas > 0
                             && arenaManager.getActiveArenas().isEmpty()
                             && arenaManager.getEnableQueue().isEmpty()) {

@@ -90,7 +90,9 @@ arenas:
       # 不写这一项时才回退到 game-settings.yml 的全局 min-players。
       # Use /hilltop manage param page for live edits (immediate);
       # after a manual edit of this file run /hilltop reloadconfig (it re-reads arenas.yml).
-      # Matches already in progress keep the settings they started with.
+      # ONLY NEW INSTANCES pick these four values up: an arena that is already loaded keeps the
+      # values it started with, so run /hilltop disable + /hilltop enable to apply an edit to it.
+      # (the enabled: key above is different -- reloadconfig applies that flip immediately.)
       min-players: 1
       max-players: 6
       victory-waves: 20
@@ -125,7 +127,9 @@ arenas:
     spawn-y-offset: 0
 
     game:
-      # 人数下限：以本竞技场此值为准；不写则继承 game-settings.yml 的 min-players（改完执行 /hilltop reloadconfig）
+      # 人数下限：以本竞技场此值为准；不写则继承 game-settings.yml 的 min-players。
+      # 手改本段后执行 /hilltop reloadconfig：只对之后新建的实例生效（已加载的竞技场保持开局时的数值，
+      # 需 /hilltop disable + /hilltop enable 才会用上新值）。上面的 enabled 例外——它的翻转立即生效。
       min-players: 2
       max-players: 8
       victory-waves: 25
@@ -160,7 +164,9 @@ arenas:
     spawn-y-offset: 0
 
     game:
-      # 人数下限：以本竞技场此值为准；不写则继承 game-settings.yml 的 min-players（改完执行 /hilltop reloadconfig）
+      # 人数下限：以本竞技场此值为准；不写则继承 game-settings.yml 的 min-players。
+      # 手改本段后执行 /hilltop reloadconfig：只对之后新建的实例生效（已加载的竞技场保持开局时的数值，
+      # 需 /hilltop disable + /hilltop enable 才会用上新值）。上面的 enabled 例外——它的翻转立即生效。
       min-players: 2
       max-players: 4
       victory-waves: 15

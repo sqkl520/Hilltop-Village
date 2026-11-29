@@ -1023,10 +1023,32 @@ public class ArenaManageGUI extends AbstractAdminMenu {
         return hilltop.getMultiArenaManager();
     }
 
-    /** 核心坐标；竞技场不存在或未部署返回 null。 */
+    /**
+     * 核心坐标；竞技场不存在或未部署返回 null。
+     *
+     * <p><b>有 live 实例时读实例（L56）</b>：{@link ArenaInstance#getCoreLocation()} 实时读
+     * {@code GameManager}，而 {@code definition.getCore()} 是 registry 快照 ——
+     * {@code /hilltop deploy setcore} 的即时生效路径只经过
+     * {@code AdminDeployManager.saveSpawnPoints() → gameManager.setCoreLocation(...)}。
+     * 这条捷径至今仍然存在（{@code saveSpawnPoints} 用 A1 的统一入口写盘并重建 registry，
+     * 但重建的是定义快照里那份 core，而实例内存里的 core 由同一次调用直接推送）。
+     * 读快照会让诊断工具把管理员送到**旧核心**——而这正是「传送到核心」唯一的用途。</p>
+     *
+     * <p>无实例（未启用 / 已禁用）时才退回 registry 定义：那时不存在「更新的内存值」，
+     * 磁盘上的 core 就是唯一真相。</p>
+     */
     private Location coreOf(String arenaId) {
+        if (arenaId == null || arenaId.isBlank()) return null;
+        // 必须先归一化大小写再查 activeArenas：它的键是定义里的规范 ID，而 selectedArenaId
+        // 来自 ArenaView（已规范化），这里仍按 resolveArena 的同一口径保险一次。
         ArenaDefinition definition = definitionOf(arenaId);
-        return definition == null ? null : definition.getCore();
+        if (definition == null) return null;
+        ArenaInstance live = multiArenaManager().getArena(definition.getId());
+        if (live != null) {
+            Location core = live.getCoreLocation();
+            if (core != null) return core;
+        }
+        return definition.getCore();
     }
 
     private ArenaDefinition definitionOf(String arenaId) {
