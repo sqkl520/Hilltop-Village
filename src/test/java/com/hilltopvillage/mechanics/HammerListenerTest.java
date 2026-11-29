@@ -492,6 +492,140 @@ class HammerListenerTest extends MockBukkitTestBase {
         }
     }
 
+    // ---------------------------------------------------------------- 6. 事件接线（M17/M1）
+
+    /**
+     * <b>M17 / M1 必须从 {@code PlayerMoveEvent} 走一遍，不能只测 {@code executeSmash} 的契约。</b>
+     *
+     * <p><b>为什么原来的三条用例不够：</b>它们是反射调
+     * {@code executeSmash(player, data, fallDistance, landing)}，落点由<b>测试自己</b>传进去。
+     * 于是「调用处传的是 {@code player.getLocation()} 还是 {@code event.getTo()}」完全没被测到 ——
+     * 而 M17 的缺陷恰恰就在那一行。同理，M1 的 {@code setFallDistance(0f)} 藏在
+     * {@code executeSmash} 内部，删除整条函数调用（或把 {@code onPlayerMove} 的落地分支改成另外
+     * 一条路径）同样不会被发现。两条「每局必现」的修复，回归网只到方法契约层就截断了。</p>
+     *
+     * <p><b>怎么让 {@code onPlayerMove} 真的落地：</b>{@code isPlayerOnGround(player, to)} 先看
+     * {@code player.isOnGround()}，否则查 {@code to} 下方 0.1 格的方块是否 solid。MockBukkit 的
+     * {@code PlayerMock#isOnGround()} 恒为 false，所以在落点下方放一块实心方块 —— 这也是
+     * 真实场景的形态（玩家踩在方块上）。</p>
+     */
+    @Nested
+    @DisplayName("M17 / M1 的事件接线（onPlayerMove → executeSmash）")
+    class MoveEventWiring {
+
+        private org.bukkit.World spyWorld;
+        private final java.util.List<Location> aoeCenters = new java.util.ArrayList<>();
+
+        @BeforeEach
+        void spyWorld() {
+            when(plugin.getLanguageManager().getFor(any(Player.class), any(String.class), any(), any()))
+                    .thenReturn("x");
+            spyWorld = org.mockito.Mockito.spy(server.getWorld(WORLD));
+            doNothingParticles(spyWorld);
+            org.mockito.Mockito.doAnswer(invocation -> {
+                aoeCenters.add(invocation.getArgument(0));
+                return java.util.List.of();
+            }).when(spyWorld).getNearbyLivingEntities(any(Location.class), anyDouble(), anyDouble(),
+                    anyDouble(), org.mockito.ArgumentMatchers
+                            .<java.util.function.Predicate<org.bukkit.entity.LivingEntity>>any());
+            when(gameManager.getGameWorld()).thenReturn(spyWorld);
+        }
+
+        /** 三档特效用到的全部 {@code spawnParticle} 重载都要桩掉（MockBukkit 抛 Unimplemented）。 */
+        private void doNothingParticles(org.bukkit.World world) {
+            var stub = org.mockito.Mockito.doNothing();
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), any(Location.class), anyInt());
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), any(Location.class), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble());
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), any(Location.class), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble());
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt());
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble());
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble());
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), any(Location.class), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble(), any(Object.class));
+            stub.when(world).spawnParticle(any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble(), any(Object.class));
+        }
+
+        /** 玩家主手放一把真锤，并从 Y=100 起手蓄力。 */
+        private void armAt(double startY) {
+            ItemStack hammer = listener.createHammer();
+            hammer.setAmount(1);
+            player.getInventory().setItemInMainHand(hammer);
+            player.teleport(new Location(spyWorld, 8, startY, 8));
+            data.activateSmash(startY, spyWorld.getGameTime());
+        }
+
+        /**
+         * ★ M17：一次真实的「从 Y=100 下落到 Y=60」的移动事件，AOE 圆心必须是落点。
+         *
+         * <p>玩家实体停在移动<b>之前</b>的位置（Y=100）——这正是 Paper 在
+         * {@code absMoveTo} 之前派发 {@code PlayerMoveEvent} 时的真实形态。旧实现把
+         * {@code player.getLocation()} 传给 {@code applyAreaDamage}，圆心因此停在 40 格高的半空。</p>
+         */
+        @Test
+        @DisplayName("★ M17：onPlayerMove 落地 → AOE 圆心取 event.getTo()，不是移动前的 getLocation()")
+        void smashFromAMoveEventUsesTheDestinationAsCentre() {
+            Location landing = new Location(spyWorld, 8, 60, 8);
+            // 落点下方放实心方块，让 isPlayerOnGround(player, to) 为真
+            spyWorld.getBlockAt(landing.clone().subtract(0, 1, 0)).setType(Material.STONE);
+            armAt(100.0);
+
+            Location from = new Location(spyWorld, 8, 99.0, 8);
+            PlayerMoveEvent event = new PlayerMoveEvent(player, from, landing);
+            assertTrue(event.hasChangedPosition(), "前置条件：事件必须被视为位置变化");
+            // 前置：玩家实体仍站在移动前的 Y 上（onPlayerMove 读取到的就是它）
+            assertEquals(100.0, player.getLocation().getY(), 0.001,
+                    "前置条件：玩家必须仍站在移动之前的位置 —— 这就是 M17 的全部前提");
+
+            listener.onPlayerMove(event);
+
+            assertFalse(aoeCenters.isEmpty(),
+                    "★ 落地必须真的走到 AOE。为空通常意味着 onPlayerMove 的落地分支被改道了 —— "
+                            + "M1 的 setFallDistance(0f) 与 M17 的落点圆心都在那条分支里");
+            assertEquals(landing.getY(), aoeCenters.get(0).getY(), 0.001,
+                    "★ M17：圆心 Y 必须是 event.getTo()（" + landing.getY() + "），"
+                            + "而不是移动前玩家实体所在的 " + player.getLocation().getY() + "。"
+                            + "旧实现传 player.getLocation()，高层猛击因此打空落点旁的怪、"
+                            + "打到飞过的路径上");
+            assertEquals(landing.getX(), aoeCenters.get(0).getX(), 0.001);
+            assertEquals(landing.getZ(), aoeCenters.get(0).getZ(), 0.001);
+        }
+
+        /**
+         * ★ M1：同一条事件路径上，结算之后坠落距离必须归零。
+         *
+         * <p>与上一条的区别是「测什么」：M17 守落点几何，M1 守那一次
+         * {@code player.setFallDistance(0f)}。删掉它（或删掉整条 {@code executeSmash} 调用）
+         * 会在这里变红 —— 而落地瞬间剩下的 {@code fallDistance} 就是 vanilla FALL 结算
+         * 完整打给玩家的伤害，10 格≈7 点、20 格≈17 点，可致死并触发全灭判负。</p>
+         */
+        @Test
+        @DisplayName("★ M1：onPlayerMove 结算后 fallDistance 归零（否则落地吃整段摔伤）")
+        void smashFromAMoveEventClearsFallDistance() {
+            Location landing = new Location(spyWorld, 8, 60, 8);
+            spyWorld.getBlockAt(landing.clone().subtract(0, 1, 0)).setType(Material.STONE);
+            armAt(100.0);
+            // 模拟一路自由落体到此刻：vanilla 维护的坠落距离
+            player.setFallDistance(40.0f);
+            assertTrue(player.getFallDistance() > 0f, "前置条件：坠落距离必须非零，否则测不到清零");
+
+            listener.onPlayerMove(new PlayerMoveEvent(player, new Location(spyWorld, 8, 99.0, 8), landing));
+
+            assertEquals(0.0f, player.getFallDistance(), 0.001f,
+                    "★ M1：落地结算必须把 fallDistance 归零。旧实现只靠 onFallDamage 在 "
+                            + "isSmashActive() 时取消，而 deactivateSmash() 在同一个方法里先执行 —— "
+                            + "豁免永不命中，40 格下落的摔伤会原样结算（可现在 60 的 Y 上一路摔下来）");
+            // 对照：真的走完了结算（玩家被弹起），不是提前 return
+            assertTrue(player.getVelocity().getY() > 0,
+                    "对照：猛击后玩家应被向上弹起；若这里不成立，说明落地结算半途 return，"
+                            + "上一条断言其实什么都没证明");
+        }
+    }
+
     // ---------------------------------------------------------------- 5. 共享击退方向
 
     /**
