@@ -22,6 +22,8 @@ import org.mockbukkit.mockbukkit.plugin.PluginMock;
 
 import com.hilltopvillage.testsupport.MockBukkitTestBase;
 import com.hilltopvillage.testsupport.MockBukkitTestBase.TestPaths;
+import com.hilltopvillage.util.YamlFileGate;
+import com.hilltopvillage.util.YamlFiles;
 
 /**
  * {@link ArenaManager} 的准入校验与部署数据清理。
@@ -507,6 +509,137 @@ class ArenaManagerTest extends MockBukkitTestBase {
         void nullOrBlankArenaId() {
             assertFalse(manager.clearDeploymentData(null));
             assertFalse(manager.clearDeploymentData("   "));
+        }
+    }
+
+    // ================================================================ A1 不变量
+
+    /**
+     * {@link ArenaManager#writeDeploymentAndReload} —— 「写盘成功 ⇒ registry 已重建」。
+     *
+     * <p><b>守的是什么（A1 / CF15）</b>：系统里同时存在三份「竞技场真相」——磁盘 arenas.yml、
+     * registry 里的 {@link ArenaDefinition} 快照、live 实例内存里的值。写路径曾有三条，
+     * 只有一部分会 {@code load()}，于是正常部署工作流（{@code /hilltop deploy addspawn}、
+     * 管理 GUI 删点）之后 disable→enable 会按旧定义建实例：磁盘删掉的点仍被传送，
+     * 磁盘加的点则静默消失。本类钉住的正是那条不变量本身，而不是某个调用方。</p>
+     *
+     * <p>与 {@code clearDeploymentData} / {@code updateGameParams} 的既有测试互补：
+     * 那两条测的是「写什么被删 / 被改」，这里测「写完 registry 就是新的」。</p>
+     */
+    @Nested
+    @DisplayName("writeDeploymentAndReload —— 唯一写入口，写盘成功即重建 registry")
+    class WriteDeploymentAndReload {
+
+        private static final String TWO_SPAWNS = """
+                schema-version: 2
+                arenas:
+                  arena1:
+                    display-name: "A1"
+                    enabled: true
+                    world: hilltop_arena1
+                    core:
+                      x: 0.5
+                      y: 100.0
+                      z: 0.5
+                    spawn-points:
+                      - x: 1.0
+                        y: 100.0
+                        z: 1.0
+                      - x: 2.0
+                        y: 100.0
+                        z: 2.0
+                    game:
+                      min-players: 2
+                      max-players: 6
+                      victory-waves: 20
+                      wave-interval-seconds: 30
+                """;
+
+        private void loadTwoSpawns() throws IOException {
+            TestPaths.write(arenasFile(), TWO_SPAWNS);
+            manager.load();
+            assertEquals(2, manager.getArena("arena1").getSpawnPoints().size(),
+                    "前置条件：磁盘上有 2 个玩家出生点");
+        }
+
+        @Test
+        @DisplayName("★ 删掉一个生成点后写盘：registry 立刻是 1 个点（不重建的实现会停在 2）")
+        void registryIsRebuiltAfterWrite() throws IOException {
+            loadTwoSpawns();
+
+            // 模拟管理 GUI 的删除：基于磁盘最新内容只改目标键
+            YamlFileGate gate = manager.getArenasGate();
+            YamlFiles.Loaded loaded = gate.load();
+            assertTrue(loaded.usable(), "前置条件：文件应可读");
+            YamlConfiguration disk = loaded.config();
+            disk.set("arenas.arena1.spawn-points", List.of(
+                    mapOf(1.0, 100.0, 1.0)));   // 只留第一个点
+
+            assertTrue(manager.writeDeploymentAndReload(disk, "spawn points for arena1"));
+
+            assertEquals(1, manager.getArena("arena1").getSpawnPoints().size(),
+                    "★ A1：写盘成功 ⇒ registry 必须已重建。旧实现（只写盘不 load）这里仍是 2，"
+                            + "随后 disable→enable 会用旧的 2 个点建实例 —— 玩家被传送到一个"
+                            + "GUI 里已经删掉的坐标");
+        }
+
+        @Test
+        @DisplayName("★ 加一个生成点后写盘：registry 立刻是 3 个点（正向工作流同样中招过）")
+        void registrySeesAddedPointsToo() throws IOException {
+            loadTwoSpawns();
+
+            YamlConfiguration disk = manager.getArenasGate().load().config();
+            disk.set("arenas.arena1.spawn-points", List.of(
+                    mapOf(1.0, 100.0, 1.0), mapOf(2.0, 100.0, 2.0), mapOf(3.0, 100.0, 3.0)));
+
+            assertTrue(manager.writeDeploymentAndReload(disk, "spawn points for arena1"));
+
+            assertEquals(3, manager.getArena("arena1").getSpawnPoints().size(),
+                    "★ `/hilltop deploy addspawn` 走的就是这个形状：只写磁盘则 registry 不变，"
+                            + "之后 disable→enable 会静默丢掉刚加的点（磁盘还在）");
+        }
+
+        @Test
+        @DisplayName("写盘失败时 registry 完全不动（不留「磁盘旧值 + 内存空 registry」的第三态）")
+        void failedWriteLeavesRegistryAlone() throws IOException {
+            loadTwoSpawns();
+            // 把文件改成空白 → 闸门判 SUSPECT → 隔离 → 本进程拒写。
+            // 必须让闸门真的读一次才会锁定：这正是生产路径的顺序（每个调用方在写之前都先 load，
+            // 例如 AdminDeployManager#saveSpawnPoints 的「先 load 再查 writable」）。
+            TestPaths.write(arenasFile(), "   \n");
+            manager.getArenasGate().load();
+            assertTrue(manager.getArenasGate().isReadOnly(), "前置条件：闸门必须已被锁成只读");
+
+            YamlConfiguration disk = new YamlConfiguration();
+            disk.set("arenas.arena1.spawn-points", List.of());
+
+            assertFalse(manager.writeDeploymentAndReload(disk, "spawn points for arena1"),
+                    "坏文件必须让写盘失败");
+
+            ArenaDefinition after = manager.getArena("arena1");
+            assertNotNull(after,
+                    "写盘失败时不能顺手 load()：那会因为文件已被隔离而清空 registry，"
+                            + "把一次「没存成功」放大成「竞技场全部消失」");
+            assertEquals(2, after.getSpawnPoints().size(), "失败时 registry 保持原样");
+        }
+
+        @Test
+        @DisplayName("null 配置直接返回 false，不写盘也不重建")
+        void nullYamlIsRejected() throws IOException {
+            loadTwoSpawns();
+
+            assertFalse(manager.writeDeploymentAndReload(null, "nothing"));
+
+            assertEquals(2, manager.getArena("arena1").getSpawnPoints().size(),
+                    "null 不该被当成「写一份空配置」——那会把整份 arenas.yml 清空");
+        }
+
+        private java.util.Map<String, Object> mapOf(double x, double y, double z) {
+            java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+            map.put("x", x);
+            map.put("y", y);
+            map.put("z", z);
+            return map;
         }
     }
 

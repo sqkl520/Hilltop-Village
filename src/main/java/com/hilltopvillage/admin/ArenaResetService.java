@@ -10,6 +10,7 @@ import com.hilltopvillage.core.GameState;
 import com.hilltopvillage.mechanics.MapRestoreManager;
 import com.hilltopvillage.mechanics.NodeSystem;
 import com.hilltopvillage.shop.NpcManager;
+import com.hilltopvillage.util.YamlFiles;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 
@@ -336,6 +337,22 @@ public final class ArenaResetService {
 
         // 5. 一次落盘删除该世界在 nodes.yml 的全部条目（世界未加载也能做）
         File dataFolder = plugin.getDataFolder();
+        // 5a. 先确认 nodes.yml 本身可读（CF15 的第 2 条断言，也是 AD2 的那条「不可验证就别动手」）。
+        //     readNodesForWorld 对「文件不可用」返回**空列表**，与「这个世界本来就没有节点」在返回值上
+        //     完全一样，于是旧实现的消歧条件 expectedNodes>0 && removedNodes==0 在它专为的那个场景里
+        //     恒为假（0 > 0 不成立）：nodes.yml 坏掉时重置会照常往下走，抹掉内存节点、删掉部署数据、
+        //     报一次全绿，而节点条目还留在磁盘上。这里用同一套哨兵先探一次，不可读就明确中止并把
+        //     step 记为 nodes —— 「我读不到」与「确实没有」必须分开报。
+        File nodesFile = new File(dataFolder, "nodes.yml");
+        if (nodesFile.exists()) {
+            YamlFiles.Loaded probe = YamlFiles.load(nodesFile, YamlFiles.nodesValidator(), plugin.getLogger());
+            if (!probe.usable()) {
+                abort(ctx, "nodes", "nodes.yml is unreadable (" + probe.status()
+                                + "), so the node entries for this world cannot be verified or cleared",
+                        false, false, onDone);
+                return;
+            }
+        }
         List<Location> nodeBackup = NodeSystem.readNodesForWorld(dataFolder, world);
         int expectedNodes = nodeBackup.size();
         int removedNodes = NodeSystem.clearNodesForWorld(dataFolder, world);
