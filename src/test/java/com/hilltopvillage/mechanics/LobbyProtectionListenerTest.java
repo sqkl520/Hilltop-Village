@@ -504,6 +504,78 @@ class LobbyProtectionListenerTest extends MockBukkitTestBase {
             assertFalse(onVillager.isCancelled(),
                     "村民交互必须放行 —— 本分支只拦盔甲架与展示框，把村民一并拦下会废掉商店 NPC");
         }
+
+        /**
+         * <b>M5</b>：门 / 活板门 / 栅栏门 / 日光探测器属于无害装饰，必须放行。
+         *
+         * <p>旧白名单只有 {@code LEVER} 与 14 个硬编码按钮，而 {@code DoorBlock} /
+         * {@code TrapDoorBlock} / {@code FenceGateBlock} / {@code DaylightDetectorBlock}
+         * 都实现了与 {@code USE_WITHOUT_ITEM_ARGS} 参数签名完全匹配的 {@code useWithoutItem(...)}，
+         * 因此 {@code isInteractable()} 对它们全部为 true —— 玩家在大厅随手开一扇装饰门就会被
+         * 取消动作并收到「你不能在这里这么做」。作用域限大厅世界，但每局都碰得到。</p>
+         *
+         * <p><b>为什么每种都挑两个</b>（一个木材、一个非木材）：白名单从逐条枚举改成
+         * {@code Tag} 之后，最容易出现的回归是「只放进木质变体」——单测一个 {@code OAK_DOOR}
+         * 抓不到 {@code IRON_DOOR} 被漏掉。{@code DAYLIGHT_DETECTOR} 没有 tag，单独点名。</p>
+         */
+        @Test
+        @DisplayName("★ M5：门 / 活板门 / 栅栏门 / 日光探测器在大厅放行（旧实现只白名单了按钮与拉杆）")
+        void doorsTrapdoorsFenceGatesAndDaylightDetectorsAreHarmless() {
+            List<Material> harmless = List.of(
+                    Material.OAK_DOOR, Material.IRON_DOOR,
+                    Material.OAK_TRAPDOOR, Material.IRON_TRAPDOOR,
+                    Material.OAK_FENCE_GATE, Material.CRIMSON_FENCE_GATE,
+                    Material.DAYLIGHT_DETECTOR);
+
+            int index = 0;
+            for (Material type : harmless) {
+                // 前置条件：这些类型必须真的被 isInteractable() 判为可交互，否则「放行」是
+                // 因为外层判据压根没命中，本测试对白名单毫无判别力（M5 的前提就是这个 true）。
+                assertTrue(type.isInteractable(),
+                        "前置条件：" + type + " 必须 isInteractable() == true，"
+                                + "否则 onInteract 根本走不到白名单分支，M5 的误报也就不成立");
+                Block block = lobbyWorld.getBlockAt(20 + index++, 64, 20);
+                block.setType(type);
+                PlayerInteractEvent event = new PlayerInteractEvent(
+                        player, Action.RIGHT_CLICK_BLOCK, null, block, BlockFace.NORTH);
+                listener.onInteract(event);
+                assertFalse(event.isCancelled(),
+                        "★ " + type + " 是纯装饰交互（只改自己的开合/反相状态），大厅里必须放行。"
+                                + " 旧实现的 isHarmless 只列了拉杆与按钮，这类方块每局都会误报"
+                                + "「你不能在这里这么做」");
+            }
+            assertTrue(sentKeys.isEmpty(),
+                    "放行不应给玩家发任何提示；实际收到：" + sentKeys);
+        }
+
+        /**
+         * <b>M5 的反向控制</b>：改造白名单不得顺手放宽到容器。
+         *
+         * <p>把「逐条枚举」换成 {@code Tag} 时最容易犯的错是改成「敏感类型黑名单」——
+         * 而 {@code isInteractable()} 对箱子 / 熔炉 / 工作台 / 铁砧 / 床 / 重生锚等同样为 true，
+         * 黑名单漏一个就等于在大厅里开放了容器与方块改写（大厅不在 {@code MapRestoreManager}
+         * 的回滚范围内，改坏就永久改坏）。这条把「仍然是白名单」钉死。</p>
+         */
+        @Test
+        @DisplayName("★ M5 反向控制：容器 / 工作台 / 铁砧 / 重生锚仍被拦（白名单不得放宽）")
+        void containersAndBlockEditorsRemainBlocked() {
+            List<Material> blocked = List.of(
+                    Material.CHEST, Material.FURNACE, Material.CRAFTING_TABLE,
+                    Material.ANVIL, Material.RESPAWN_ANCHOR);
+
+            int index = 0;
+            for (Material type : blocked) {
+                Block block = lobbyWorld.getBlockAt(40 + index++, 64, 40);
+                block.setType(type);
+                PlayerInteractEvent event = new PlayerInteractEvent(
+                        player, Action.RIGHT_CLICK_BLOCK, null, block, BlockFace.NORTH);
+                listener.onInteract(event);
+                assertTrue(event.isCancelled(),
+                        "★ " + type + " 会打开 GUI 或改写方块状态，大厅里必须继续拦下。"
+                                + " 若这里放行，说明白名单被改成了黑名单，而黑名单的漏项代价是"
+                                + "「大厅被改坏且无法回滚」");
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 6. 虚空保护

@@ -78,6 +78,13 @@ class FireballListenerTest extends MockBukkitTestBase {
     private GameConfig config;
     private PlayerMock player;
     private FireballListener listener;
+    /**
+     * 竞技场的 GameManager mock。
+     *
+     * <p>提到字段上（而不是 setUp 里的局部变量）是为了让 L25 的用例能改
+     * {@code isSettlementPhase()} 的桩 —— 那是本轮唯一需要「同一实例改桩」的场景。</p>
+     */
+    private GameManager gameManager;
 
     @BeforeEach
     void setUp() {
@@ -94,7 +101,7 @@ class FireballListenerTest extends MockBukkitTestBase {
         world = server.addSimpleWorld(WORLD);
 
         ArenaInstance arena = mock(ArenaInstance.class);
-        GameManager gameManager = mock(GameManager.class);
+        gameManager = mock(GameManager.class);
         when(arena.getGameManager()).thenReturn(gameManager);
         when(arena.getState()).thenReturn(GameState.RUNNING);
         when(arena.getArenaId()).thenReturn("arena1");
@@ -320,6 +327,62 @@ class FireballListenerTest extends MockBukkitTestBase {
             assertNull(cooldowns().get(first), "cleanupPlayer 必须删掉该玩家的条目");
             assertNotNull(cooldowns().get(other.getUniqueId()),
                     "cleanupPlayer 只能删自己那条 —— 删到别人身上等于给全场送冷却清零");
+        }
+    }
+
+    // ---------------------------------------------------------------- 3. 全量审计 W3
+
+    /**
+     * <b>L25</b>：结算窗口必须与锤子 / 修节点同一口径。
+     *
+     * <p>本文件的历史判据只看竞技场 state（RUNNING / WAVE_INTERMISSION），而
+     * {@code GameManager#isSettlementPhase()} 的 javadoc 声明
+     * 「{@code !isGameRunning() || isSettlementPhase()}」是唯一推荐口径。当下两者等价
+     * （{@code triggerDefeat} 同步调 {@code haltGame} + {@code beginEndSequence}，后者立刻改
+     * state），所以这不是一条能被现有入口触发的缺陷 —— 因此本测试<b>刻意构造</b>那个尚不存在
+     * 的未来入口：state 仍是 RUNNING、但 {@code settlementPhase} 已置位（这正是 {@code haltGame()}
+     * 之后、状态切换之前的那一段）。只修「state 值得改」是没有意义的（那会挡住战报画面），
+     * 修的是这个差额本身。</p>
+     *
+     * <p><b>反向控制必须有</b>：只断言「结算期不让投」的话，一个「干脆永远不让投」的实现也能
+     * 通过。所以同一组里先把 settlementPhase 关掉、确认照常投得出去。</p>
+     */
+    @Nested
+    @DisplayName("L25：结算窗口与锤子同口径")
+    class SettlementGate {
+
+        @Test
+        @DisplayName("★ L25：state 仍 RUNNING 但结算窗口已开 → 右键不投弹（不消耗、不改冷却）")
+        void settlementWindowBlocksTheThrowEvenWhenStateIsRunning() {
+            config.setFireballCooldownTicks(0);   // 排除冷却作为「没投出去」的原因
+            listener.cleanupPlayer(player);
+            // 竞技场 state 保持 RUNNING（外层 setUp 的桩），只把结算窗口打开 —— 这正是
+            // haltGame() 之后、beginEndSequence 改 state 之前的那一段。
+            when(gameManager.isSettlementPhase()).thenReturn(true);
+
+            int before = player.getInventory().getItemInMainHand().getAmount();
+            int after = rightClick();
+
+            assertEquals(before, after,
+                    "★ 结算窗口内右键不得投出烈焰蛋。旧实现只看 arena state，而 haltGame() "
+                            + "刻意不改 state —— 一旦将来出现「只停波次、先播战报」的入口，"
+                            + "结算期就会漏放技能（虚增战报、留幽灵爆炸）");
+            assertTrue(cooldowns().isEmpty(),
+                    "被拦下时不得写冷却条目 —— 否则「结算期点了一下右键」会顺延真实冷却");
+        }
+
+        @Test
+        @DisplayName("反向控制：结算窗口关闭时照常投出（证明上一条不是「永远不投」）")
+        void outsideTheSettlementWindowTheThrowStillWorks() {
+            config.setFireballCooldownTicks(0);
+            listener.cleanupPlayer(player);
+            when(gameManager.isSettlementPhase()).thenReturn(false);
+
+            int before = player.getInventory().getItemInMainHand().getAmount();
+            int after = rightClick();
+
+            assertEquals(before - 1, after,
+                    "对照：结算窗口之外必须照常投出。若这里也不投，上一条断言其实什么都没证明");
         }
     }
 }
