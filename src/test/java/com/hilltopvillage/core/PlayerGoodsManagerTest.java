@@ -144,6 +144,43 @@ class PlayerGoodsManagerTest extends MockBukkitTestBase {
                 "armor 段恰好只有那 1 件头盔（槽位 0）");
     }
 
+    /**
+     * <b>L18 的另一半：{@code restore} 的三写顺序是载荷性的（
+     * {@code setContents → setArmorContents → setItemInOffHand}）。</b>
+     *
+     * <p>为什么必须单独钉：{@code setContents(array36)} 会把 36..40 号槽（盔甲 + 副手）一并清空，
+     * 所以「先写盔甲再写 contents」会让玩家<b>每次离场都丢盔甲与副手</b>。这是一个纯粹靠顺序
+     * 成立的实现，而顺序最容易被「整理代码」的人顺手改掉。判据是
+     * {@link PlayerInventory#setContents} / {@link PlayerInventory#setArmorContents} 的<b>调用先后</b>：
+     * 在每次 {@code setContents} 的记录点上看盔甲槽当前是什么值。</p>
+     */
+    @Test
+    @DisplayName("★ L18：restore 必须在 setContents 之后才写盔甲（顺序颠倒 = 每次离场丢盔甲）")
+    void restoreWritesContentsBeforeArmor() {
+        giveItem(Material.DIAMOND, 7);
+        inventory.setItem(36, new ItemStack(Material.DIAMOND_HELMET));
+        assertTrue(manager.save(player), "save 应新建快照");
+
+        List<String> order = new java.util.ArrayList<>();
+        // 用 doAnswer 包住已有 spy：不调用真实实现（MockBukkit 的 setContents 会顺手清盔甲槽，
+        // 而我们要观察的正是「谁先谁后」，不是它清没清）。
+        doAnswer(invocation -> {
+            order.add("contents");
+            return null;
+        }).when(inventory).setContents(any(ItemStack[].class));
+        doAnswer(invocation -> {
+            order.add("armor");
+            return null;
+        }).when(inventory).setArmorContents(any(ItemStack[].class));
+
+        assertTrue(manager.restore(player), "restore 应成功");
+
+        assertEquals(List.of("contents", "armor"), order,
+                "★ 三写顺序必须是 setContents → setArmorContents → setItemInOffHand。"
+                        + "setContents(array36) 会清空 36..40（盔甲 + 副手），所以它必须排在最前、"
+                        + "由后两次写补回；顺序一颠倒，玩家每次离场都丢盔甲与副手。实际：" + order);
+    }
+
     /** 反射调私有的 {@code buildYaml()}：拿到的就是即将落盘的那份 YAML。 */
     private org.bukkit.configuration.file.YamlConfiguration builtYaml() throws Exception {
         java.lang.reflect.Method method = PlayerGoodsManager.class.getDeclaredMethod("buildYaml");
