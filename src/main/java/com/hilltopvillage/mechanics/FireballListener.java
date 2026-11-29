@@ -235,14 +235,17 @@ public class FireballListener implements Listener {
 
     /**
      * 玩家必须属于其当前世界对应的进行中竞技场（门控口径同 {@link #isRunningArena(World)}，含 L25）。
+     *
+     * <p>三件事分开做，且<b>每一件都只在一个地方定义</b>：玩家所属竞技场（state + 结算窗口）
+     * 由 {@link #isRunningArena(World)} 判定，玩家脚下的世界由同一次调用判定，最后比对两者
+     * 是不是同一个竞技场 —— 这样 L25 的新口径不可能只落在其中一个入口上。</p>
      */
     private boolean isPlayerInRunningArena(Player player) {
         var playerArena = plugin.getMultiArenaManager().getPlayerArena(player);
-        if (playerArena == null
-                || (playerArena.getState() != GameState.RUNNING
-                && playerArena.getState() != GameState.WAVE_INTERMISSION)) return false;
-        GameManager gameManager = playerArena.getGameManager();
-        if (gameManager != null && gameManager.isSettlementPhase()) return false;
+        if (playerArena == null) return false;
+        // 先过通用门控（state 路由 + 结算窗口），再确认「玩家所在世界」也是这个竞技场。
+        // isRunningArena 用的是 player.getWorld()，正是这里要比对的同一个世界。
+        if (!isRunningArena(player.getWorld())) return false;
 
         var worldArena = plugin.getMultiArenaManager().getArenaByWorld(player.getWorld().getName());
         return worldArena != null && worldArena.getArenaId().equals(playerArena.getArenaId());
