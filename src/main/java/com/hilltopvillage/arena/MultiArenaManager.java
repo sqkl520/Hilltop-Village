@@ -61,6 +61,37 @@ public class MultiArenaManager {
     /** 因世界仍在隔离窗口内而排队等待的竞技场（仅用于避免重复刷日志） */
     private final Set<String> quarantineDeferred = ConcurrentHashMap.newKeySet();
 
+    /**
+     * 「上一次重载确认过的 {@code enabled}」基线（ID → 值），只由 {@link #reloadDefinitions()} 维护。
+     *
+     * <p><b>为什么不能直接用「当前 registry」当翻转判据（L4-FLIP-SWALLOWED）：</b>翻转检测靠
+     * 「重载前后的差异」。A1 的不变量「admin 写盘成功 ⇒ 立即 {@code ArenaManager.load()}」
+     * 给 registry 增加了一条谁都能触发的隐式重建路径 —— 管理员手改 {@code enabled} 之后只要
+     * 在游戏里点一下向导 / 执行一条部署命令，registry 就被那次写盘刷新成新值；等到
+     * {@code /hilltop reloadconfig} 再取「重载前快照」时，它已经等于文件，差异消失，
+     * 竞技场既不入队也不退役，而文案承诺它立即生效。</p>
+     *
+     * <p>基线记录的是「上一次由本方法真正比较过的值」，admin 写盘不会碰它，
+     * 于是无论中间插了多少次隐式重建，下一次 reloadconfig 比较的仍然是管理员上次确认过的状态。</p>
+     */
+    private final Map<String, Boolean> lastAppliedEnabled = new LinkedHashMap<>();
+
+    /**
+     * 因对局进行中而没能立即退役的竞技场（ID → 首次请求关闭的时刻，毫秒）。
+     *
+     * <p><b>为什么必须有这条记录（L4-MIDMATCH-WARNING-LIES）：</b>旧实现在 {@code enabled}
+     * 由 true 翻成 false、而该竞技场正在打（RUNNING / WAVE_INTERMISSION / STARTING）时，
+     * {@link #disableArena(String)} 返回 {@code arena-disable-in-progress}，代码打一条
+     * 「本局照常打完，之后不会再被启用」的 WARNING —— 但<b>没有任何东西兑现那句话</b>：
+     * 不记录、不在对局结束时复查、实例自己的定义快照里 {@code enabled} 仍然是 true。
+     * 结果是对局打完后竞技场照常停在 READY、可加入、还能自动开下一局，
+     * 管理员被自己的日志骗了。</p>
+     *
+     * <p>现在把请求记下来，并在「实例回到空闲（WAITING 且地图回滚完成）」时兑现：
+     * {@link ArenaInstance#completeResetAfterRestore()} 会回调 {@link #applyPendingDisable}。</p>
+     */
+    private final Map<String, Long> pendingDisables = new ConcurrentHashMap<>();
+
     /** 隔离窗口已经结束、但该世界仍在回滚中时，最多再等这么久（防止回滚残留导致世界被永久隔离） */
     private static final int QUARANTINE_RESTORE_EXTRA_SECONDS = 60;
 
@@ -127,6 +158,10 @@ public class MultiArenaManager {
         pendingRejoins.clear();
         enableQueue.clear();
         quarantineDeferred.clear();
+        // 待退役请求随进程结束作废：它们的唯一兑现点是「实例打完这一局」，
+        // 而进程关闭时对局不再继续。重启后 enabled: false 会从文件重新读出来，
+        // 启动流程本来就不会启用它 —— 保留这条记录反而会挡住下一次合法 enable。
+        pendingDisables.clear();
         // retiredArenas 特意保留：随后的 stopAllArenasNow() 还要用它们做兜底同步清理
     }
 
@@ -261,6 +296,13 @@ public class MultiArenaManager {
      */
     public void loadArenaDefinitions() {
         definitionManager.load();
+        // 启动即基线：这一轮文件内容就是「管理员看到的 enabled」。不填的话，
+        // 进程内第一次 reloadDefinitions 会拿「重载后 registry」当 before 自比，
+        // 于是启动后第一次 reloadconfig 永远检测不到翻转（L4-FLIP-SWALLOWED 的启动侧同款）。
+        lastAppliedEnabled.clear();
+        for (ArenaDefinition definition : definitionManager.getRegistry().list()) {
+            lastAppliedEnabled.put(definition.getId(), definition.isEnabled());
+        }
         plugin.getLogger().info("Loaded " + definitionManager.getRegistry().size() + " arena definitions");
     }
 
@@ -957,15 +999,38 @@ public class MultiArenaManager {
      * @return 重载后 registry 里的定义数量（arenas.yml 仍不可用时为 0）
      */
     public int reloadDefinitions() {
-        // 翻转判定必须在 reload() 之前取快照：reload() 会整体替换 registry 里的定义对象
-        Map<String, Boolean> enabledBefore = new LinkedHashMap<>();
+        // 比较基线：优先用「上一次重载确认过的值」（见 lastAppliedEnabled），没有（本进程第一次
+        // 重载）才退回当前 registry。
+        //
+        // L4-FLIP-SWALLOWED：旧实现只用「当前 registry」当 before。而 A1 的不变量
+        // 「写盘成功 ⇒ 立即 load()」把每一次 admin 写盘（向导点击、部署命令、管理 GUI 的
+        // 删点/删村/删节点）都变成了隐式重建 —— 管理员先手改文件、再在游戏里点一下向导，
+        // registry 就已经被那次写盘刷新成新值；等他执行 /hilltop reloadconfig 时
+        // 「重载前」的快照已经等于文件，翻转永远检测不到，竞技场既不入队也不退役，
+        // 而文案承诺它立即生效。用一份只由本方法维护的基线就能绕开这个交错：
+        // 它记录的是「管理员上一次确认过的 enabled」，admin 写盘不会动它。
+        Map<String, Boolean> effectiveBefore = new LinkedHashMap<>();
         for (ArenaDefinition definition : definitionManager.getRegistry().list()) {
-            enabledBefore.put(definition.getId(), definition.isEnabled());
+            effectiveBefore.put(definition.getId(), definition.isEnabled());
+        }
+        if (!lastAppliedEnabled.isEmpty()) {
+            // 基线里有的以基线为准（它才是「上次真正比较过的」）；registry 里新增的 ID
+            // （新导入的竞技场）沿用当前值 —— 与原有语义一致，新增场不在这里入队。
+            effectiveBefore.putAll(lastAppliedEnabled);
         }
 
         definitionManager.reload();
         int loaded = definitionManager.getRegistry().size();
-        int flipped = applyEnabledFlips(enabledBefore);
+        int flipped = applyEnabledFlips(effectiveBefore);
+
+        // 基线推进到文件此刻的内容。之所以在 applyEnabledFlips 之后才写：
+        // 它自己会调 enableArena / disableArena，那些都不改文件里的 enabled，
+        // 所以这里取到的仍是「管理员写在文件里的值」。
+        lastAppliedEnabled.clear();
+        for (ArenaDefinition definition : definitionManager.getRegistry().list()) {
+            lastAppliedEnabled.put(definition.getId(), definition.isEnabled());
+        }
+
         plugin.getLogger().info("Reloaded arena definitions (" + loaded + " loaded)"
                 + (flipped == 0 ? "" : ", applied " + flipped + " 'enabled' change(s)"));
         return loaded;
@@ -1001,17 +1066,67 @@ public class MultiArenaManager {
                 String result = disableArena(arenaId);
                 applied++;
                 if ("arena-disable-in-progress".equals(result)) {
-                    // 对局进行中不能踢人：本局照旧打完，之后不再自动启用
+                    // 对局进行中不能踢人：登记待退役，本局打完后由
+                    // ArenaInstance#completeResetAfterRestore 回调 applyPendingDisable 兑现。
+                    // 旧实现只打日志不记录，于是「之后不会再被启用」是一句空话（L4-MIDMATCH-WARNING-LIES）。
+                    pendingDisables.putIfAbsent(arenaId, System.currentTimeMillis());
                     plugin.getLogger().warning("arenas.yml now disables " + arenaId
                             + ", but a match is in progress: the instance keeps running this game"
-                            + " and will not be re-enabled afterwards (run /hilltop stop to end it now)");
+                            + " and will be retired as soon as it finishes"
+                            + " (the arena stays joinable until then; run /hilltop stop " + arenaId
+                            + " to end it now)");
                 } else {
+                    // 已立即退役：登记不再需要（若有上一次未兑现的请求，也一并作废）
+                    pendingDisables.remove(arenaId);
                     plugin.getLogger().info("arenas.yml now disables " + arenaId + ": " + result
                             + " (this reload takes effect immediately)");
                 }
             }
         }
         return applied;
+    }
+
+    /**
+     * 兑现「对局结束后退役」的承诺（L4-MIDMATCH-WARNING-LIES）。
+     *
+     * <p>由 {@link ArenaInstance#completeResetAfterRestore()} 在实例回到空闲 WAITING 时回调：
+     * 此刻对局已结束、地图已回滚完成，{@code disableArena} 不会再被「对局进行中」拒绝。</p>
+     *
+     * <p>登记来自 {@link #applyEnabledFlips}（管理员在文件里把 {@code enabled} 改成 false 时
+     * 该竞技场正在打）。兑现时重新读一次文件里的 {@code enabled}：管理员可能在对局期间又把它
+     * 改回 true，那种情况下应<b>取消</b>这次待退役请求，而不是照旧关掉。</p>
+     *
+     * @param arenaId 竞技场 ID
+     * @return true = 本次调用真的把它退役了
+     */
+    public boolean applyPendingDisable(String arenaId) {
+        if (arenaId == null) return false;
+        if (pendingDisables.remove(arenaId) == null) return false;
+
+        ArenaDefinition definition = definitionManager.getArena(arenaId);
+        if (definition != null && definition.isEnabled()) {
+            // 对局期间管理员把 enabled 改回了 true → 撤销退役请求
+            plugin.getLogger().info("Pending disable for " + arenaId
+                    + " cancelled: arenas.yml now says enabled: true again");
+            return false;
+        }
+
+        String result = disableArena(arenaId);
+        if ("arena-disable-in-progress".equals(result)) {
+            // 理论上到不了（回调点在回滚完成后、状态已 WAITING）。真到了就重新登记，
+            // 宁可下一次再试，也不能把这条请求悄悄丢掉。
+            pendingDisables.putIfAbsent(arenaId, System.currentTimeMillis());
+            plugin.getLogger().warning("Pending disable for " + arenaId
+                    + " could not be applied yet (" + result + "); it stays queued");
+            return false;
+        }
+        plugin.getLogger().info("Pending disable for " + arenaId + " applied after the match ended: " + result);
+        return true;
+    }
+
+    /** 是否有针对该竞技场的「对局结束后退役」请求尚未兑现（诊断用）。 */
+    public boolean hasPendingDisable(String arenaId) {
+        return arenaId != null && pendingDisables.containsKey(arenaId);
     }
 
     /**

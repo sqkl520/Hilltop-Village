@@ -106,7 +106,12 @@ class ArenaResetNodeRollbackTest extends MockBukkitTestBase {
 
         ArenaInstance live = mock(ArenaInstance.class);
         when(live.getState()).thenReturn(GameState.WAITING);
-        when(live.getNodeSystem()).thenReturn(mock(NodeSystem.class));
+        // AD2 的第 6 步现在会**消费** clearAllNodes() 的返回值（ClearResult）：返回「磁盘没清干净」
+        // 会让重置按 nodes 步骤中止。这个 mock 必须给出「落盘成功」这一支，否则被测的就成了
+        // 「node 系统半初始化（Mockito 默认返回 null）」，而不是第 8 步的失败路径。
+        NodeSystem nodeSystem = mock(NodeSystem.class);
+        when(nodeSystem.clearAllNodes()).thenReturn(new NodeSystem.ClearResult(0, true));
+        when(live.getNodeSystem()).thenReturn(nodeSystem);
         when(multi.getArena(ARENA_ID)).thenReturn(live);
         when(mapRestore.getPendingCount(WORLD)).thenReturn(0);
 
@@ -159,7 +164,12 @@ class ArenaResetNodeRollbackTest extends MockBukkitTestBase {
 
         ArenaInstance live = mock(ArenaInstance.class);
         when(live.getState()).thenReturn(GameState.WAITING);
-        when(live.getNodeSystem()).thenReturn(mock(NodeSystem.class));
+        // AD2 的第 6 步现在会**消费** clearAllNodes() 的返回值（ClearResult）：返回「磁盘没清干净」
+        // 会让重置按 nodes 步骤中止。这个 mock 必须给出「落盘成功」这一支，否则被测的就成了
+        // 「node 系统半初始化（Mockito 默认返回 null）」，而不是第 8 步的失败路径。
+        NodeSystem nodeSystem = mock(NodeSystem.class);
+        when(nodeSystem.clearAllNodes()).thenReturn(new NodeSystem.ClearResult(0, true));
+        when(live.getNodeSystem()).thenReturn(nodeSystem);
         when(multi.getArena(ARENA_ID)).thenReturn(live);
         when(mapRestore.getPendingCount(WORLD)).thenReturn(0);
 

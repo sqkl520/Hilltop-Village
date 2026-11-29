@@ -286,6 +286,14 @@ public class ArenaInstance implements IArena {
             return false;
         }
 
+        // L4-MIDMATCH-WARNING-LIES：本场已排定「打完后退役」时不再收新玩家 ——
+        // 否则它会一局接一局地开下去，而日志说的是「本局打完后就不再启用」。
+        // 已在场内的玩家不受影响（本方法只处理新加入）。
+        if (plugin.getMultiArenaManager().hasPendingDisable(arenaId)) {
+            plugin.getLanguageManager().send(player, "arena-disabled");
+            return false;
+        }
+
         // ENDING/回滚期间是硬屏障，不能在任何检查前让玩家进入。
         if (state != GameState.WAITING && state != GameState.STARTING
                 || restoreStarted
@@ -1459,6 +1467,11 @@ public class ArenaInstance implements IArena {
         cancelEmptyArenaTask();
         state = GameState.WAITING;
         plugin.getLogger().info("Arena " + arenaId + " has been reset");
+
+        // L4-MIDMATCH-WARNING-LIES：本局打完后才兑现「对局结束后退役」的请求。
+        // 必须放在 state = WAITING 之后：disableArena 只在实例处于空闲时才真的动手，
+        // 早于这一行调用会被「对局进行中」拒绝，请求就永远兑现不了。
+        plugin.getMultiArenaManager().applyPendingDisable(arenaId);
     }
 
     /**

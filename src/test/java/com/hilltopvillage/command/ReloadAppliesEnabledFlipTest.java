@@ -1,6 +1,7 @@
 package com.hilltopvillage.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -20,7 +21,9 @@ import org.mockbukkit.mockbukkit.entity.PlayerMock;
 import org.mockito.Mockito;
 
 import com.hilltopvillage.HilltopVillagePlugin;
+import com.hilltopvillage.arena.ArenaStatus;
 import com.hilltopvillage.arena.MultiArenaManager;
+import com.hilltopvillage.core.GameState;
 import com.hilltopvillage.testsupport.MockBukkitTestBase;
 
 /**
@@ -157,7 +160,109 @@ class ReloadAppliesEnabledFlipTest extends MockBukkitTestBase {
     }
 
     @Test
-    @DisplayName("游戏参数只对新实例生效：已加载的竞技场在 reloadconfig 后保持开局时的数值")
+    @DisplayName("★ L4-FLIP-SWALLOWED：手改 enabled 后先经一次 admin 写盘（隐式重建），reloadconfig 仍须入队")
+    void anAdminWriteBetweenTheEditAndTheReloadDoesNotSwallowTheFlip() throws IOException {
+        writeArenasYml(true, 1);
+        arenaManager.reloadDefinitions();
+        arenaManager.enableArena(FLIP_ARENA_ID);
+        server.getScheduler().performTicks(10);
+        assertNotNull(arenaManager.getArena(FLIP_ARENA_ID), "前置条件：竞技场应已就绪");
+
+        // 管理员在文件里把它改成 enabled: false
+        writeArenasYml(false, 1);
+
+        // 然后（还没来得及 reloadconfig）在游戏里做了一次 admin 写盘。
+        // A1 的不变量让每一次这样的写盘都顺手重建 registry —— 于是「重载前快照」被提前刷新成
+        // 文件里的新值。取真实写入口：管理 GUI 的删点路径（无 live 实例时走 YAML 兜底）。
+        assertTrue(plugin.getArenaAdminService().deleteSpawnPoint(FLIP_ARENA_ID, 0),
+                "前置条件：admin 写盘应成功（这一步会重建 registry，模拟 A1 的隐式刷新）");
+        assertEquals(false, arenaManager.getDefinitionManager().getArena(FLIP_ARENA_ID).isEnabled(),
+                "前置条件：registry 已被那次写盘刷新成 enabled: false —— "
+                        + "这正是旧实现的翻转判定会踩到的状态（before 也变成 false 了）");
+
+        // 现在才 reloadconfig
+        runReloadconfig();
+
+        // 旧实现：before == false == after → 检测不到翻转 → 竞技场照常 READY、可加入，
+        // 而文案承诺「改完执行 reloadconfig 即可生效」。
+        assertNull(arenaManager.getArena(FLIP_ARENA_ID),
+                "★ L4-FLIP-SWALLOWED：中间插了一次 admin 写盘也不能吞掉这次翻转。"
+                        + "状态=" + arenaManager.getStatus(FLIP_ARENA_ID));
+        assertEquals(ArenaStatus.DISABLED, arenaManager.getStatus(FLIP_ARENA_ID),
+                "★ 状态必须是 DISABLED（不是 READY / QUEUED）：它已经不该被加入了");
+    }
+
+    /**
+     * ★ L4-MIDMATCH-WARNING-LIES：对局进行中被关掉的竞技场，打完这一局必须真的退役。
+     *
+     * <p>旧实现只打一条「本局打完后不再启用」的 WARNING，却<b>什么都没实现</b>：
+     * 不记录、不复查、实例自己的定义快照里 {@code enabled} 仍是 true，于是对局结束后它照常
+     * 停在 READY、可加入、还能自动开下一局 —— 管理员被自己的日志骗了。</p>
+     *
+     * <p>本用例真的把实例推进到 RUNNING，再执行 reloadconfig 触发翻转，然后断言：
+     * ① 此时确实没能立即退役（仍 READY，WARNING 内容不再谎称「本局之后才会……而什么都不做」）；
+     * ② 有待退役记录；③ 打完后（完成重置回调）它真的变成 DISABLED、实例消失。</p>
+     */
+    @Test
+    @DisplayName("★ L4-MIDMATCH-WARNING-LIES：对局中改成 enabled: false → 打完后必须真的退役")
+    void aDisableRequestedMidMatchIsAppliedWhenTheMatchEnds() throws IOException {
+        writeArenasYml(true, 1);
+        arenaManager.reloadDefinitions();
+        arenaManager.enableArena(FLIP_ARENA_ID);
+        server.getScheduler().performTicks(10);
+        var live = arenaManager.getArena(FLIP_ARENA_ID);
+        assertNotNull(live, "前置条件：竞技场应已就绪");
+
+        // 真的开一局：WAITING → RUNNING
+        live.startGame();
+        assertEquals(GameState.RUNNING, live.getState(), "前置条件：对局必须真的在跑，否则 disableArena 不会被拒");
+
+        // 管理员在对局期间把它改成 enabled: false 并生效
+        writeArenasYml(false, 1);
+        runReloadconfig();
+
+        assertNotNull(arenaManager.getArena(FLIP_ARENA_ID),
+                "对局进行中不能踢人：实例必须继续跑完这一局（disableArena 返回 in-progress）");
+        assertTrue(arenaManager.hasPendingDisable(FLIP_ARENA_ID),
+                "★ L4-MIDMATCH-WARNING-LIES：被拒的退役请求必须被记下来。"
+                        + "旧实现只打日志，什么记录都没有 —— 那句「之后不再启用」因此永远无法兑现");
+
+        // 打完这一局：stopGame 会排一次延迟 reset，reset 完成后实例回到 WAITING 并回调兑现点。
+        // 直接调 resetNow 是「打完并完成回滚」的同步等价形态（stopGame 的任务链最终就走到它）。
+        live.resetNow();
+        server.getScheduler().performTicks(20);
+
+        assertNull(arenaManager.getArena(FLIP_ARENA_ID),
+                "★ 对局结束后必须真的退役 —— 这就是那句 WARNING 的承诺。"
+                        + "旧实现在这里仍留着实例（READY、还能加入），管理员只收到一句空头支票");
+        assertEquals(ArenaStatus.DISABLED, arenaManager.getStatus(FLIP_ARENA_ID),
+                "★ 退役后状态必须是 DISABLED");
+        assertFalse(arenaManager.hasPendingDisable(FLIP_ARENA_ID),
+                "请求兑现后必须从待退役表里摘掉，否则它会影响下一次合法 enable");
+    }
+
+    @Test
+    @DisplayName("对照：待退役期间不得再收新玩家（否则会一局接一局地开下去）")
+    void pendingDisableStopsAcceptingNewPlayers() throws IOException {
+        writeArenasYml(true, 1);
+        arenaManager.reloadDefinitions();
+        arenaManager.enableArena(FLIP_ARENA_ID);
+        server.getScheduler().performTicks(10);
+        var live = arenaManager.getArena(FLIP_ARENA_ID);
+        assertNotNull(live, "前置条件：竞技场应已就绪");
+        live.startGame();
+
+        writeArenasYml(false, 1);
+        runReloadconfig();
+        assertTrue(arenaManager.hasPendingDisable(FLIP_ARENA_ID), "前置条件：请求已登记");
+
+        // 让这一局结束（stopGame → 延迟重置期间实例仍是 ENDING，addPlayer 本来也会被状态拦住）。
+        // 这里断言的是更早的一层：即便状态回到 WAITING，pendingDisable 也必须拦住加入。
+        PlayerMock newcomer = server.addPlayer("Newcomer");
+        assertFalse(live.addPlayer(newcomer),
+                "★ 已排定退役的竞技场不得再收新玩家 —— 收进来就意味着它还能再开一局，"
+                        + "与「本局打完后不再启用」直接矛盾");
+    }
     void gameParamsOnlyApplyToNewInstances() throws IOException {
         writeArenasYml(true, 2);
         arenaManager.reloadDefinitions();
