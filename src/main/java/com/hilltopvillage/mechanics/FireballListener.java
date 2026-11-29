@@ -2,6 +2,7 @@ package com.hilltopvillage.mechanics;
 
 import com.hilltopvillage.HilltopVillagePlugin;
 import com.hilltopvillage.config.GameConfig;
+import com.hilltopvillage.core.GameManager;
 import com.hilltopvillage.core.GameState;
 import com.hilltopvillage.util.LanguageManager;
 import org.bukkit.*;
@@ -208,21 +209,40 @@ public class FireballListener implements Listener {
 
     /* ========== 右键投掷 ========== */
 
-    /** 世界必须对应一个仍在进行中的竞技场。 */
+    /**
+     * 世界必须对应一个仍在进行中的竞技场。
+     *
+     * <p><b>L25：为什么不是只看 state。</b>本文件的历史口径是「竞技场 state 是 RUNNING 或
+     * WAVE_INTERMISSION」，而 {@code GameManager#isSettlementPhase()} 的 javadoc 声明
+     * 「{@code !isGameRunning() || isSettlementPhase()}」是<b>唯一推荐</b>的玩法门控口径。
+     * 当下两者等价（{@code triggerDefeat} 同步调 {@code haltGame} + {@code beginEndSequence}，
+     * 后者立刻改 state），所以这不是一条能被现有入口触发的缺陷；但差额是真实存在的：
+     * {@code haltGame()} 刻意<b>不</b>改 state，任何将来「只停波次、先播战报」的入口都会让
+     * state 口径放行，而结算其实已经开始。state 保留为外层路由（它负责挡掉 ENDING/WAITING），
+     * 结算窗口作为内层附加条件。</p>
+     */
     private boolean isRunningArena(World world) {
         if (world == null) return false;
         var arena = plugin.getMultiArenaManager().getArenaByWorld(world.getName());
-        return arena != null
-                && (arena.getState() == GameState.RUNNING
-                || arena.getState() == GameState.WAVE_INTERMISSION);
+        if (arena == null) return false;
+        if (arena.getState() != GameState.RUNNING
+                && arena.getState() != GameState.WAVE_INTERMISSION) return false;
+        // gameManager 为 null 只可能出现在竞技场尚未建好对局对象的极早期；此时没有
+        // 「结算已定」可言，维持既有放行（与 state 判定同向），不额外收紧。
+        GameManager gameManager = arena.getGameManager();
+        return gameManager == null || !gameManager.isSettlementPhase();
     }
 
-    /** 玩家必须属于其当前世界对应的进行中竞技场。 */
+    /**
+     * 玩家必须属于其当前世界对应的进行中竞技场（门控口径同 {@link #isRunningArena(World)}，含 L25）。
+     */
     private boolean isPlayerInRunningArena(Player player) {
         var playerArena = plugin.getMultiArenaManager().getPlayerArena(player);
         if (playerArena == null
                 || (playerArena.getState() != GameState.RUNNING
                 && playerArena.getState() != GameState.WAVE_INTERMISSION)) return false;
+        GameManager gameManager = playerArena.getGameManager();
+        if (gameManager != null && gameManager.isSettlementPhase()) return false;
 
         var worldArena = plugin.getMultiArenaManager().getArenaByWorld(player.getWorld().getName());
         return worldArena != null && worldArena.getArenaId().equals(playerArena.getArenaId());
@@ -633,17 +653,17 @@ public class FireballListener implements Listener {
      * （作者已知悉，见 CHANGELOG 火箭跳调优锚点）；如需精调，建议实机标定后另开调整。</p>
      */
     private void applyBwKnockback(LivingEntity entity, Location impact, double knockback, double falloff) {
-        Vector entityVector = entity.getLocation().toVector();
-        Vector diff = impact.toVector().subtract(entityVector);
-
+        // L30：方向计算走共享的 Knockback.awayFrom（与锤子猛击同款）。旧实现在这里裸调
+        // Vector#normalize()，实体与爆点坐标重合时得到 NaN，CraftEntity#setVelocity 的
+        // checkFinite 抛 IllegalArgumentException，AOE 循环半途中止。零向量走下面的
+        // 「只有垂直分量」分支，与修复前手写的守卫语义一致。
+        Vector normalizedVector = Knockback.awayFrom(entity.getLocation(), impact);
         double vScale = knockback * falloff;
 
-        if (diff.lengthSquared() < 1e-6) {
+        if (normalizedVector.lengthSquared() < 1e-6) {
             entity.setVelocity(new Vector(0, vScale * KB_VERTICAL_SCALE, 0));
             return;
         }
-
-        Vector normalizedVector = diff.normalize();
 
         // 水平方向：用独立倍率（远小于垂直），避免脚下稍微偏离就横飞几十格
         double hScale = vScale * KB_HORIZONTAL_SCALE;
