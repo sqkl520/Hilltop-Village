@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -62,12 +64,13 @@ class HammerListenerTest extends MockBukkitTestBase {
     private PlayerData data;
     private GameConfig config;
     private HammerListener listener;
+    private HilltopVillagePlugin plugin;
 
     @BeforeEach
     void setUp() {
         logger = Logger.getLogger("hammer-test-" + System.nanoTime());
         config = new GameConfig();
-        HilltopVillagePlugin plugin = MechanicsFixtures.mockPlugin(logger, dataFolder.toFile(), config);
+        plugin = MechanicsFixtures.mockPlugin(logger, dataFolder.toFile(), config);
 
         world = server.addSimpleWorld(WORLD);
 
@@ -269,7 +272,7 @@ class HammerListenerTest extends MockBukkitTestBase {
         /**
          * 仅同名、无 PDC 的仿制品必须被拒绝。
          *
-         * <p>守的是 {@code :155-169} 的「PDC 为唯一口径」：fix5 M-01 删掉了显示名回退，
+         * <p>守的是「PDC 为唯一口径」：fix5 M-01 删掉了显示名回退，
          * 因为显示名可被铁砧逐字符复现 —— 也就等于伪造入口。若回退被重新加回来，
          * 玩家用铁砧改个名字就能拿到无限锤。</p>
          */
@@ -290,6 +293,259 @@ class HammerListenerTest extends MockBukkitTestBase {
             assertFalse(listener.isHammer(new ItemStack(Material.AIR)),
                     "空物品不得被识别为重锤");
             assertFalse(listener.isHammer(null), "null 必须安全返回 false");
+        }
+    }
+
+    // ---------------------------------------------------------------- 4. 全量审计 W3
+
+    /**
+     * 猛击落地的三个契约（M1 / M17 / L30）。
+     *
+     * <p><b>三件事必须在同一个夹具里测：</b>它们都是 {@code executeSmash} 一次调用的副作用，
+     * 而这三条缺陷的成因又彼此独立（M1 是时序、M17 是取错坐标、L30 是零向量），
+     * 拆成三个各建一次世界的类只会把夹具成本乘三。</p>
+     *
+     * <p><b>为什么要 spy 世界：</b>{@code WorldMock#spawnParticle} 的每个重载都抛
+     * {@code UnimplementedOperationException}，而 {@code HammerEffectRenderer} 三档特效
+     * 必然调它；同时 M17 的判据是「{@code getNearbyLivingEntities} 收到的圆心」，
+     * 只有 spy 才能把实参接下来。</p>
+     */
+    @Nested
+    @DisplayName("猛击落地：摔落豁免 / 落点圆心 / 零向量击退")
+    class SmashLanding {
+
+        private org.bukkit.World spyWorld;
+        /** AOE 收到的圆心，按调用顺序记录 */
+        private final java.util.List<Location> aoeCenters = new java.util.ArrayList<>();
+        /** AOE 附近的实体（由各用例填充） */
+        private java.util.List<org.bukkit.entity.LivingEntity> nearby = java.util.List.of();
+
+        @BeforeEach
+        void spyWorldAndStubParticles() {
+            // executeSmash 的伤害提示走 getFor(Player, String, Object, Object)（两个 vararg），
+            // 而 MechanicsFixtures 只桩了「零个/一个 vararg」的重载 —— Mockito 的 varargs
+            // 匹配不会跨 arity 命中，缺这一条会让 PlayerMock.sendActionBar 收到 null 并 NPE，
+            // 报错点离真正的漏桩处很远。刻意在这里补、不改共享夹具：其它 4 个类的用例不经过这条路径。
+            when(plugin.getLanguageManager().getFor(any(Player.class), any(String.class), any(), any()))
+                    .thenReturn("x");
+
+            // spy 而非新世界：player 与 MockBukkit 的实体表都绑在原对象上，
+            // 换一个实例会让 Location 的世界身份判等失败（见 HookClawHunterGoalTest 的同一记录）。
+            var real = (WorldMock) server.getWorld(WORLD);
+            spyWorld = org.mockito.Mockito.spy(real);
+
+            // 三档特效用到的全部重载（带/不带 data、Location/三 double 两族）
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), any(Location.class), anyInt());
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), any(Location.class), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble());
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), any(Location.class), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble());
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt());
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble());
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble());
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), any(Location.class), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble(), any(Object.class));
+            org.mockito.Mockito.doNothing().when(spyWorld).spawnParticle(
+                    any(org.bukkit.Particle.class), anyDouble(), anyDouble(), anyDouble(), anyInt(),
+                    anyDouble(), anyDouble(), anyDouble(), anyDouble(), any(Object.class));
+
+            // AOE 与余震的实体查询：按调用顺序记下圆心，返回本用例准备好的实体
+            org.mockito.Mockito.doAnswer(invocation -> {
+                aoeCenters.add(invocation.getArgument(0));
+                return nearby;
+            }).when(spyWorld).getNearbyLivingEntities(any(Location.class), anyDouble(), anyDouble(),
+                    anyDouble(), org.mockito.ArgumentMatchers.<java.util.function.Predicate<org.bukkit.entity.LivingEntity>>any());
+        }
+
+        /** 反射调 {@code executeSmash(player, data, fallDistance, landing)}。 */
+        private void smash(double fallDistance, Location landing) {
+            try {
+                Method m = HammerListener.class.getDeclaredMethod(
+                        "executeSmash", Player.class, PlayerData.class, double.class, Location.class);
+                m.setAccessible(true);
+                m.invoke(listener, player, data, fallDistance, landing);
+            } catch (NoSuchMethodException e) {
+                throw new AssertionError("executeSmash(Player, PlayerData, double, Location) 不存在；"
+                        + "M17 要求落点作为显式参数传入，签名变更时请同步本测试", e);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("反射调用 executeSmash 失败", e);
+            }
+        }
+
+        /** 玩家主手放一把真锤，并把蓄力态置为「已激活」。 */
+        private void armHammer() {
+            ItemStack hammer = listener.createHammer();
+            hammer.setAmount(1);
+            player.getInventory().setItemInMainHand(hammer);
+            data.activateSmash(100.0, world.getGameTime());
+        }
+
+        /**
+         * <b>M1</b>：猛击结算后坠落距离必须归零。
+         *
+         * <p>旧实现的豁免只写在 {@code onFallDamage} 里（{@code if (data.isSmashActive()) cancel}），
+         * 而 {@code executeSmash} 的第四句就是 {@code deactivateSmash()}——vanilla 的 FALL 结算
+         * 排在 {@code PlayerMoveEvent} 之后，届时 {@code isSmashActive()} 早已是 false，豁免永不命中：
+         * 10 格≈7 点、20 格≈17 点，可致死并触发 {@code checkTeamWipe}。</p>
+         *
+         * <p><b>为什么断言 fallDistance 而不是 FALL 事件被取消：</b>事件侧的取消在本修复里
+         * 不再是主路径（保留为兜底），而伤害量的唯一来源是 {@code fallDistance}；
+         * 归零就是「这一摔不疼」的定义本身，也不依赖 MockBukkit 没有的原版伤害结算。</p>
+         */
+        @Test
+        @DisplayName("★ M1：猛击结算把 fallDistance 归零（否则落地吃整段摔伤，可致死）")
+        void smashClearsFallDistance() {
+            armHammer();
+            Location landing = new Location(spyWorld, 8, 60, 8);
+
+            // 前置：模拟一路自由落体后进入结算那一刻的坠落距离
+            player.setFallDistance(12.0f);
+            assertTrue(player.getFallDistance() > 0f, "前置条件：坠落距离必须先是非零，否则本测试测不到清零");
+
+            smash(12.0, landing);
+
+            assertEquals(0.0f, player.getFallDistance(), 0.001f,
+                    "★ 猛击落地必须把 fallDistance 归零。旧实现只靠 onFallDamage 的 isSmashActive() 豁免，"
+                            + "而 deactivateSmash() 在同一个方法里先执行 —— 豁免永不命中，"
+                            + "10 格约 7 点、20 格约 17 点，可致死并触发队伍全灭判负");
+
+            // 对照：击退仍然照常施加（证明真的走完了结算，不是提前 return）
+            assertTrue(player.getVelocity().getY() > 0,
+                    "对照：猛击后玩家应被向上弹起；若这里不成立，说明 executeSmash 半途 return，"
+                            + "上面那条断言其实什么都没证明");
+        }
+
+        /**
+         * <b>M17</b>：AOE 圆心必须是 {@code event.getTo()}，不是 {@code player.getLocation()}。
+         *
+         * <p>{@code PlayerMoveEvent} 在 Paper 的 {@code absMoveTo} 之前派发，因此监听器执行时
+         * 玩家实体仍站在移动<b>之前</b>的位置。终端速度下落每 tick 约 3.92 格，相对三档
+         * 4.0 / 5.0 / 6.5 的半径已经足够偏出 —— 高层猛击会打空落点旁的怪、反而伤害飞过路径上的怪，
+         * 粒子也出现在半空。</p>
+         */
+        @Test
+        @DisplayName("★ M17：AOE 圆心取落点坐标，不取移动前的 player.getLocation()")
+        void areaDamageIsCentredOnTheLandingPoint() {
+            armHammer();
+            // 玩家实体停在移动前的位置（Y=100，正是 onPlayerMove 派发时读到的那一个）
+            player.teleport(new Location(spyWorld, 8, 100, 8));
+            // 落点离得很远：终端速度下落一 tick 的距离量级（3.92 格）
+            Location landing = new Location(spyWorld, 8, 96.08, 8);
+
+            smash(4.0, landing);
+
+            assertFalse(aoeCenters.isEmpty(), "AOE 必须真的查询过附近实体");
+            Location center = aoeCenters.get(0);
+            assertEquals(landing.getY(), center.getY(), 0.001,
+                    "★ AOE 圆心必须是 event.getTo() 的 Y。旧实现传 player.getLocation()，"
+                            + "而 PlayerMoveEvent 先于 absMoveTo 派发 —— 圆心会停在移动前 3.92 格高的地方，"
+                            + "高层猛击因此打空落点旁的怪、打到飞过的路径上");
+            assertEquals(landing.getX(), center.getX(), 0.001, "X 也必须取落点");
+            assertEquals(landing.getZ(), center.getZ(), 0.001, "Z 也必须取落点");
+        }
+
+        /**
+         * <b>L30</b>：实体与落点坐标重合时，击退向量必须是有限值。
+         *
+         * <p>{@code Vector#normalize()} 对零向量产出的三个分量全是 {@code NaN}，而
+         * {@code CraftEntity#setVelocity} 会走 {@code checkFinite()} 抛
+         * {@link IllegalArgumentException} —— 在 AOE 的 {@code for} 循环里意味着循环半途中止：
+         * 靠前的实体吃伤害与击退，靠后的静默不吃。</p>
+         *
+         * <p><b>为什么用 mock 实体也能测：</b>Mockito 的 {@code setVelocity} 不会做有限性检查，
+         * 所以旧实现在这里不抛异常 —— 但断言的是<b>写进去的值本身</b>。旧实现写的是 NaN，
+         * 这条就红；新实现写的是有限数，这条才绿。这正好把「为什么会让循环中断」固定在数据上。</p>
+         */
+        @Test
+        @DisplayName("★ L30：实体与落点重合时击退向量仍有限（旧实现是 NaN，会让 AOE 循环半途中止）")
+        void knockbackStaysFiniteWhenEntitySitsOnTheImpactPoint() {
+            armHammer();
+            Location landing = new Location(spyWorld, 8, 60, 8);
+
+            org.bukkit.entity.Zombie onThePoint = mock(org.bukkit.entity.Zombie.class);
+            when(onThePoint.isValid()).thenReturn(true);
+            when(onThePoint.isInvulnerable()).thenReturn(false);
+            when(onThePoint.getLocation()).thenReturn(landing.clone());
+            nearby = java.util.List.of(onThePoint);
+
+            smash(4.0, landing);
+
+            org.mockito.ArgumentCaptor<org.bukkit.util.Vector> applied =
+                    org.mockito.ArgumentCaptor.forClass(org.bukkit.util.Vector.class);
+            org.mockito.Mockito.verify(onThePoint, org.mockito.Mockito.atLeastOnce())
+                    .setVelocity(applied.capture());
+            org.bukkit.util.Vector velocity = applied.getValue();
+            assertTrue(Double.isFinite(velocity.getX()) && Double.isFinite(velocity.getY())
+                            && Double.isFinite(velocity.getZ()),
+                    "★ 重合实体的击退向量必须是有限值，实际 " + velocity
+                            + "。旧实现在这里对零向量调 normalize() 得到 NaN，"
+                            + "CraftEntity#setVelocity 的 checkFinite() 会抛 IAE，AOE 循环随之半途中止");
+        }
+    }
+
+    // ---------------------------------------------------------------- 5. 共享击退方向
+
+    /**
+     * {@link Knockback#awayFrom} 的契约。
+     *
+     * <p>这是 L30 修复的<b>本体</b>：把「可能为零的向量取方向」这个动作收敛到一处，
+     * 让锤子与烈焰蛋不可能再各自漂移（烈焰蛋早就有守卫，锤子没有，这就是它们分歧的证明）。
+     * 直接测它而不是只测两个调用方，是因为调用方各自的退化处理（锤子覆盖 Y、烈焰蛋走垂直分支）
+     * 会掩盖「方向本身是不是 NaN」。</p>
+     */
+    @Nested
+    @DisplayName("Knockback.awayFrom（L30 的共享守卫）")
+    class SharedKnockback {
+
+        private final Location center = new Location(null, 0, 64, 0);
+
+        @Test
+        @DisplayName("两坐标重合 → 零向量，且三个分量都不是 NaN")
+        void coincidentPointsYieldZeroVector() {
+            org.bukkit.util.Vector away = Knockback.awayFrom(center, center.clone());
+            assertTrue(Double.isFinite(away.getX()) && Double.isFinite(away.getY())
+                            && Double.isFinite(away.getZ()),
+                    "重合点必须得到有限的零向量，实际 " + away
+                            + "。Vector#normalize() 对零向量产 NaN，正是 L30 的根因");
+            assertEquals(0.0, away.lengthSquared(), 1e-12, "退化结果就是原点的零向量");
+        }
+
+        @Test
+        @DisplayName("近到无法定方向（<1e-3 格）也走零向量，不给浮点噪声当方向")
+        void nearlyCoincidentPointsAlsoYieldZeroVector() {
+            Location almost = center.clone().add(1e-5, 0, 0);
+            assertEquals(0.0, Knockback.awayFrom(center, almost).lengthSquared(), 1e-12,
+                    "1e-3 格以内的两点在任何实体碰撞箱内都不构成有意义的方向，应统一走退化分支");
+        }
+
+        @Test
+        @DisplayName("正常间距 → 单位向量，方向由 from 指向 to")
+        void normalSpacingYieldsUnitVectorPointingAway() {
+            Location east = center.clone().add(2.0, 0, 0);
+            org.bukkit.util.Vector away = Knockback.awayFrom(center, east);
+            assertEquals(1.0, away.length(), 1e-9, "非退化情形必须归一化");
+            assertEquals(1.0, away.getX(), 1e-9, "方向应为 +X（to 在 from 的东侧）");
+
+            // 反向：顺序颠倒必须得到相反方向，否则「推开」会变成「吸过来」
+            assertEquals(-1.0, Knockback.awayFrom(east, center).getX(), 1e-9,
+                    "参数顺序颠倒必须得到相反方向 —— 调用方一处传 (落点, 实体)、一处传 (实体, 爆点)，"
+                            + "写反就会把玩家吸向爆心");
+        }
+
+        @Test
+        @DisplayName("null 参数不抛异常，返回零向量")
+        void nullArgumentsAreSafe() {
+            assertEquals(0.0, Knockback.awayFrom(null, center).lengthSquared(), 1e-12);
+            assertEquals(0.0, Knockback.awayFrom(center, null).lengthSquared(), 1e-12);
         }
     }
 }
