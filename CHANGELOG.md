@@ -8,6 +8,27 @@
 > 与 PlaceholderAPI 集成；另有若干运维可见的提示改进。
 > 测试套件 991 → 1036 项（Failures 0 / Errors 0 / Skipped 1）。
 
+### Fixed（2026-11-29 — 全量审计批 3：猛击与节点机制，8 项）
+
+> 全量审计的**批 3**：`M1` + `M2` + `M5` + `M16` + `M17` + `L25` + `L29` + `L30`。
+> 报告把这三条（`M1` 摔落豁免、`M17` 落点坐标、`M2` 修复计数）定级为「每局必现」——
+> 前两条是玩家每次开锤都会碰到的伤害与命中问题，第三条让最常见的玩家行为永远记 0。
+> `L29` 不是一条独立缺陷而是三处测试缺口，其中「`loadNodesFromConfig` 传 null `gameWorld`」
+> 经实跑确认会**真的清空注册表**（不只是缺测试），所以顺带补了早退守卫。
+> 测试套件 1060 → 1080 项（+20；Failures 0 / Errors 0 / Skipped 1）。
+> **行为变更（玩家可见）**：① 猛击落地不再自伤；② 猛击的伤害范围以**真实落点**为圆心；
+> ③ 大厅里的门 / 活板门 / 栅栏门 / 日光探测器不再误报「你不能在这里这么做」；
+> ④ `/hilltop stats` 与 NODES 排行榜的「修复节点数」开始如实增长（旧值恒为 0）。
+
+- **【M1】猛击的摔落伤害豁免改为显式 `setFallDistance(0f)`，不再依赖 `isSmashActive()`**：旧实现的豁免只写在 `onFallDamage` 里（`if (data.isSmashActive()) cancel`），而 `executeSmash` 的第四句就是 `data.deactivateSmash()`，vanilla 的 `FALL` 结算又排在 `PlayerMoveEvent` 之后 —— 豁免永不命中，正常游玩中一次都触发不了。10 格≈7 点、20 格≈17 点，足可致死并触发 `checkTeamWipe`（一锤把自己砸死然后判队伍全灭）。现于 `setVelocity` **之前**显式归零坠落距离：`CraftEntity#setVelocity` 不碰 `fallDistance`，所以顺序不能改；这也是 `LobbyProtectionListener` 的虚空保护与 `MultiArenaManager` 的传送收尾早已采用的做法。`onFallDamage` 的取消分支保留作兜底。**实测取证**：对旧实现跑 3 参数 `executeSmash(12.0)`，结算后 `getFallDistance()` 仍是 `12.0`
+- **【M17】`executeSmash` 新增 `landing` 参数，AOE / 余震 / 特效 / 音效四处统一以真实落点为圆心**：`PlayerMoveEvent` 在 Paper 的 `absMoveTo` **之前**派发，因此 handler 执行时玩家实体仍站在移动前的位置。插件自己知道这点（取 Y 时用的是 `event.getTo()`），却把 `player.getLocation()` 传给了 `applyAreaDamage` / `applyAftershock` / `spawnSmashEffect` —— 终端速度下落每 tick 约 3.92 格，相对三档 4.0 / 5.0 / 6.5 的半径已足够偏出：高层猛击会打空落点旁的怪、反而伤害飞过的路径上的怪，粒子也出现在半空。现四处统一用 `event.getTo()`（调用处已有 `to` 局部变量，无需重复取值）
+- **【L30】新增 `Knockback.awayFrom(...)`，锤子与烈焰蛋共用同一个零向量守卫**：`Vector#normalize()` 对零向量产出三个分量全为 `NaN`（它不做 epsilon 判断，直接除以 length），而 `CraftEntity#setVelocity` 会走 `checkFinite()` 抛 `IllegalArgumentException` —— 在 AOE 的 `for` 循环里意味着**循环半途中止**：靠前的实体吃到伤害与击退、靠后的静默不吃，异常再上抛到事件链。触发条件是「实体坐标与爆点重合」（锤子砸在 0.7 格宽怪物头顶时距离可以正好相等）。烈焰蛋一侧早就有 `lengthSquared() < 1e-6` 的正确守卫，锤子一侧没有 —— 两处各写一遍正是它们分歧的原因，故收敛到一个 `Knockback` 工具类，退化时返回真正的零向量（两个调用方各自会覆盖 Y 分量，水平 0 正是原意）。**实测取证**：对旧实现让实体与落点重合，写进 `setVelocity` 的向量是 `NaN,0.6,NaN`
+- **【M2】`addNodeRepaired()` 移到 `repairNode` 两条路径的汇合处（`recordRepair`）**：旧实现只在「已摧毁 → 复活」分支计数，而玩家**最常见**的行为是修一个还活着、只是掉血的节点 —— 那条路径成功返回 true（`NodeListener` 据此扣掉修复材料）却一次都不记数。该统计在 `ArenaInstance` 的结算摘要、`/hilltop stats` 与 NODES 排行榜三处可见，于是「最常做的事永远显示 0」。复活分支原有的那一次已删除，避免复活被记成 2 次（新增测试专门钉这一点）
+- **【M16】`NodeData.maxHealth` 去掉 `final`，新增 `setMaxHealth(double)` 并在复用分支刷新**：`nodes.base-health` 的改动永不到达已注册节点，管理员把 100 改成 300 后下一局仍按 100 恢复，唯一办法是删 `nodes.yml` 重新部署。`setMaxHealth` 同时把 `currentHealth` 夹到新上限并**重算 `active`**（调低上限可能夹到 0，不重算会让一个 0 血节点留在活跃索引里被 AI 当作有效目标、玩家还能对着它扣材料）；非有限或 ≤0 的新上限一律忽略并保留旧值。另外 `loadNodesFromConfig` 开头补了一次 `loadConfig()`：`baseHealth` 原本是构造期缓存，不刷新它则「比对上限」读到的永远是旧值，整个修复等于没做（首轮新增测试就是这样抓到 100 → 300 仍是 100）
+- **【M5】大厅保护的「无害方块」白名单补上门 / 活板门 / 栅栏门 / 日光探测器，并改用 `Tag` 而非逐条枚举**：`onInteract` 的判据是 `isInteractable() && !isHarmless(type)`，而 `DoorBlock` / `TrapDoorBlock` / `FenceGateBlock` / `DaylightDetectorBlock` 都实现了与 `USE_WITHOUT_ITEM_ARGS` 参数签名完全匹配的 `useWithoutItem(...)`，因此全部为 `true`。旧白名单只有拉杆加 14 个硬编码按钮，于是玩家在大厅随手开一扇装饰门就被取消动作并收到「你不能在这里这么做」（作用域限大厅世界，但每局都碰得到）。现用 `Tag.DOORS` / `TRAPDOORS` / `FENCE_GATES` / `BUTTONS` —— 材料枚举会随每个版本的木材与铜氧化态漂移（1.21.4 已把门从 13 种涨到 21 种），漏一个就退回同一 bug。**刻意不改黑名单**：`isInteractable()` 对箱子 / 熔炉 / 工作台 / 铁砧 / 床 / 重生锚同样为真，黑名单漏项的代价是「在大厅里开放改地图的方块」，而大厅不在 `MapRestoreManager` 的回滚范围内
+- **【L25】`FireballListener` 的结算门控补上 `isSettlementPhase()`（保留 arena state 作外层路由）**：本文件历史上只看竞技场 state，而 `GameManager#isSettlementPhase()` 的 javadoc 声明「`!isGameRunning() || isSettlementPhase()`」是**唯一推荐**口径（锤子与修节点都已采用）。当下两者等价（`triggerDefeat` 同步调 `haltGame` + `beginEndSequence`，后者立刻改 state），所以这不是一条能被现有入口触发的缺陷 —— 但 `haltGame()` 刻意**不**改 state，任何将来「只停波次、先播战报」的入口都会让 state 口径放行。新增测试刻意构造那个尚不存在的未来入口（state 仍 RUNNING + `settlementPhase` 已置位）并验证「删掉门控即红、留着即绿」，配一条反向对照排除「干脆永远不让投」
+- **【L29】`NodeSystemTest` 补三处缺口，其中「null `gameWorld`」是真实缺陷而非缺测试**：① 多节点 buff 叠加（原先所有用例只注册一个节点）——新增 `cap=3 → amplifier 2` 与 `cap=1 → amplifier 1` 两条，后者与前者同值即说明 cap 根本没参与运算；② `repairNode` 对「活跃但受损」节点（即 `M2` 的路径）；③ `loadNodesFromConfig` 传 null `gameWorld`。第 ③ 条实跑发现旧实现会**清空整个注册表**：逐条比对世界名的循环对每个条目都 `continue`，空集合随后触发失效循环把内存节点全部移除 —— 表现为「改完 `arenas.yml` 的世界名（或世界尚未加载就 `reloadnodes`）重启后节点全丢」。现 `loadNodesFromConfig` 在 `gameWorld == null` 时打一行 WARNING 并早退（世界未加载时本来就无法校验方块材质）
+
 ### Fixed（2026-11-29 — 全量审计批 2：村民账本原子重写 + villager-health 归一化，4 项）
 
 > 全量审计的**批 2**：`M3` + `M4` + `M19` + `M20`。前三条被报告定为「必须一次做完，
