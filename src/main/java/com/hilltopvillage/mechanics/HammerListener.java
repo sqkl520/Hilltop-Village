@@ -322,7 +322,7 @@ public class HammerListener implements Listener {
         double fallDistance = startY(player, data, currentY);
 
         if (fallDistance >= 1.0) {
-            executeSmash(player, data, fallDistance);
+            executeSmash(player, data, fallDistance, to);
         } else {
             data.deactivateSmash();
             removeChargeBar(player);
@@ -352,7 +352,20 @@ public class HammerListener implements Listener {
 
     /* ========== 猛击执行 ========== */
 
-    private void executeSmash(Player player, PlayerData data, double fallDistance) {
+    /**
+     * 结算一次完整的猛击。
+     *
+     * <p><b>{@code landing} 是必需的参数，不能改用 {@code player.getLocation()}（M17）：</b>
+     * 本方法由 {@code onPlayerMove} 在 {@code PlayerMoveEvent} 同步派发期间调用，而 Paper 在
+     * 派发事件<b>之后</b>才执行 {@code absMoveTo}——此刻玩家实体仍站在移动<b>之前</b>的位置。
+     * 终端速度下落每 tick 约 3.92 格，相对 4.0 / 5.0 / 6.5 的三档半径已足够偏出：高层猛击会
+     * 打空落点旁的怪、反而伤害飞过的路径上的怪，粒子也出现在半空。因此落点一律用
+     * {@code event.getTo()}，四类副作用（AOE / 余震 / 特效 / 音效）统一以它为圆心。</p>
+     *
+     * @param fallDistance 起手点到 {@code landing} 的落差，决定档位
+     * @param landing      落地坐标（{@code PlayerMoveEvent#getTo()}），本次猛击的几何中心
+     */
+    private void executeSmash(Player player, PlayerData data, double fallDistance, Location landing) {
         // fix5 锐评 C-24（X2 收割 P2）：落地瞬间主手必须仍是锤——蓄力态按玩家存（不绑物品），
         // 蓄力中换手/丢弃后落地若照常结算，consumeUse 读到非锤直接 return true（被当作
         // 「无计数语义」）→ max-uses 计数被跳过，30 次上限形同虚设（无限锤残余通道；
@@ -396,22 +409,29 @@ public class HammerListener implements Listener {
             player.sendMessage(lang.getFor(player, "hammer.broken"));
         }
 
+        // M1：摔落伤害豁免必须在「清掉蓄力态」之后、玩家真正落地之前生效。
+        // 旧实现只靠 onFallDamage 在 isSmashActive() 时取消，而 deactivateSmash() 在上面已经
+        // 执行，vanilla 的 FALL 结算又排在本事件之后——豁免永不命中（10 格≈7 点、20 格≈17 点，
+        // 可致死并触发 checkTeamWipe）。这里显式把坠落距离归零：与 LobbyProtectionListener 的
+        // 虚空保护、MultiArenaManager 的传送收尾同款做法，且 CraftEntity.setVelocity 不碰
+        // fallDistance，所以必须写在 setVelocity 之前才有意义（顺序不能改）。
+        player.setFallDistance(0f);
         // 弹起玩家自身
         player.setVelocity(new Vector(0, 0.8 + Math.min(fallDistance * 0.05, 1.2), 0));
-        player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_ATTACK_KNOCKBACK, 1.0f, 1.2f);
+        player.playSound(landing, Sound.ENTITY_PLAYER_ATTACK_KNOCKBACK, 1.0f, 1.2f);
 
         // 伤害提示
         String tierName = getTierDisplayName(player, tier);
         String smashKey = tier == 2 ? "hammer.smash.high" : tier == 1 ? "hammer.smash.medium" : "hammer.smash.low";
         String actionBarMsg = lang.getFor(player, smashKey, tierName, String.format("%.1f", finalDamage));
         player.sendActionBar(actionBarMsg);
-        // 范围伤害（包含玩家弹飞）
-        applyAreaDamage(player, player.getLocation(), finalDamage, radius);
-        applyAftershock(player.getLocation(), radius);
-        spawnSmashEffect(player.getLocation(), fallDistance);
+        // 范围伤害（包含玩家弹飞），圆心是落点而非移动前坐标（M17）
+        applyAreaDamage(player, landing, finalDamage, radius);
+        applyAftershock(landing, radius);
+        spawnSmashEffect(landing, fallDistance);
 
-        player.getWorld().playSound(player.getLocation(), Sound.ENTITY_GENERIC_EXPLODE, 1.5f, 0.5f);
-        player.getWorld().playSound(player.getLocation(), Sound.BLOCK_ANVIL_LAND, 1.0f, 0.8f);
+        player.getWorld().playSound(landing, Sound.ENTITY_GENERIC_EXPLODE, 1.5f, 0.5f);
+        player.getWorld().playSound(landing, Sound.BLOCK_ANVIL_LAND, 1.0f, 0.8f);
     }
 
     /* ========== BossBar 管理 ========== */
@@ -532,7 +552,11 @@ public class HammerListener implements Listener {
             falloff = Math.max(0.3, Math.min(1.0, falloff));
             double actualDamage = damage * falloff;
 
-            Vector knockback = entity.getLocation().toVector().subtract(center.toVector()).normalize();
+            // L30：方向计算走共享的 Knockback.awayFrom —— 实体与落点坐标重合时旧实现的
+            // Vector#normalize() 会产出 NaN，CraftEntity#setVelocity 的 checkFinite 随即抛
+            // IllegalArgumentException，整个 AOE 循环半途中止（靠前的实体吃伤害、靠后的静默不吃）。
+            // 退化时拿到零向量：下面两个分支都会显式覆盖 Y，水平分量留 0 即为原意。
+            Vector knockback = Knockback.awayFrom(center, entity.getLocation());
 
             if (entity instanceof Player) {
                 // M-20（决策 D-2）：弹飞队友量级收敛到烈焰蛋当前锚点
