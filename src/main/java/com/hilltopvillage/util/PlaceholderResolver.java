@@ -1,5 +1,6 @@
 package com.hilltopvillage.util;
 
+import java.lang.reflect.Method;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
@@ -89,7 +90,11 @@ public final class PlaceholderResolver {
         if (text.indexOf('%') < 0) {
             return text;
         }
-        return stripResidual(Papi.apply(player, text));
+        String out = Papi.apply(player, text);
+        // 反射调用失败（PAPI 类名变了、方法签名变了）时不能把原文直接发出去 ——
+        // 原文里就是那些占位符，玩家会看到裸露的 %xxx%。仍然走 stripResidual，
+        // 让它按「未解析」处理：剔除 + 告警一次。
+        return stripResidual(out == null ? text : out);
     }
 
     /**
@@ -138,14 +143,39 @@ public final class PlaceholderResolver {
     }
 
     /**
-     * 唯一触碰 PAPI 类型的地方。
+     * 唯一调用 PAPI 的地方，通过反射而不是编译期引用。
      *
-     * <p>类名被引用即触发链接；只有 {@link #available} 为 {@code true} 时才会走到这里，
-     * 所以 PAPI 缺席时这个类永远不会被加载。</p>
+     * <p><b>为什么用反射</b>：PAPI 的仓库（{@code repo.extendedclip.com}）实测只有约 2 KB/s，
+     * 把它写成 {@code provided} 编译期依赖会让<b>每一次干净环境的构建</b>都要从一个极慢的源
+     * 拉 900 KB 的 jar —— 实测下到 62% 就超时，CI 上几乎必然失败。而本插件对 PAPI 的用法
+     * 只有一个静态方法 {@code setPlaceholders(Player, String)}，为它付构建期的代价不值得。</p>
+     *
+     * <p><b>反射还顺带解决了原本用嵌套类解决的问题</b>：编译期不引用 {@code me.clip...} 的类名，
+     * 所以 PAPI 缺席时连类加载都不会发生，{@code NoClassDefFoundError} 无从谈起。</p>
+     *
+     * <p>方法在每次调用时查一次 {@code Method} 是刻意的：本方法只在文本里出现 {@code %}
+     * 且 PAPI 已安装时才走到，出厂配置下一次都不会进来。缓存反而要在「PAPI 被热卸载后重装」
+     * 时处理失效，不值得。</p>
      */
     private static final class Papi {
+        private static final String CLASS = "me.clip.placeholderapi.PlaceholderAPI";
+        private static final String METHOD = "setPlaceholders";
+
+        /**
+         * @return 解析结果；PAPI 类/方法不存在或调用失败时返回 {@code null}，
+         *         由调用方退化为「按未解析处理」
+         */
         private static String apply(Player player, String text) {
-            return me.clip.placeholderapi.PlaceholderAPI.setPlaceholders(player, text);
+            try {
+                Class<?> api = Class.forName(CLASS);
+                Method m = api.getMethod(METHOD, Player.class, String.class);
+                Object out = m.invoke(null, player, text);
+                return out instanceof String s ? s : null;
+            } catch (ReflectiveOperationException | LinkageError e) {
+                // ReflectiveOperationException 覆盖 ClassNotFound / NoSuchMethod / 调用内部抛出的异常；
+                // LinkageError 覆盖「类存在但依赖缺失」这类在解析时才炸的情形
+                return null;
+            }
         }
     }
 }

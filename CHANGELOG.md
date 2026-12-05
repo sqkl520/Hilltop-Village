@@ -163,6 +163,13 @@
 
 - **仓库迁到组织 `DreamSkySoapyWater`，全部自引用链接同步更新**：`README.md` / `README-EN.md`（构建徽章、Release 徽章、License 徽章、`gh release download --repo` 示例、Star History 三处）、`SECURITY.md` / `SECURITY-EN.md`（报漏洞链接）、`.github/ISSUE_TEMPLATE/config.yml`（安全公告与文档目录入口）、`NOTICE`（PolyForm 的 Required Notice 两处）共 6 个文件 20 处。**徽章与 Star History 不能靠旧地址重定向**：GitHub 的重定向只对浏览器与 git 生效，`shields.io` 与 `star-history` 的 API 各自独立取数，继续写旧路径会长期显示空数据或旧数据
 
+### Changed（2026-11-24 — 构建不再依赖 PlaceholderAPI 的仓库）
+
+- **PlaceholderAPI 从编译期依赖改为运行时反射调用**：它的仓库 `repo.extendedclip.com` 实测只有约 **2 KB/s**，写成 `provided` 会让每次干净环境构建都要从那里拉 900 KB 的 jar —— 实测下到 **62% 就超时**，CI 上几乎必然失败。本插件对它的用法只有一个静态方法 `setPlaceholders(Player, String)`，为它付构建期的代价不值得。现改为 `Class.forName` + `Method.invoke`，`pom.xml` 里的 `placeholderapi` 仓库与依赖一并删除
+- **反射还顺带覆盖了原本靠嵌套类规避的风险**：编译期不再引用 `me.clip...` 的类名，PAPI 缺席时连 link 都不会发生，`NoClassDefFoundError` 无从谈起（此前需要把调用关进嵌套静态类才能做到）。捕获范围用 `ReflectiveOperationException | LinkageError` —— 后者覆盖「类存在但它的依赖缺失」这类在解析时才炸的情形
+- **反射失败时不能退回原文**：原文里就是那些占位符，直接发出去玩家会看到裸露的 `%xxx%`。失败仍走 `stripResidual`，按「未解析」处理（剔除 + 告警一次）
+- **行为不变**：装了 PAPI 就解析，没装就安静降级；出厂配置里一个 `%` 都没有，默认部署下一次都不会走到反射路径
+
 ### Added（2026-11-23 — PlaceholderAPI 集成）
 
 - **`display.yml` 与 `messages.yml` 的文本现在支持 PlaceholderAPI 占位符**：此前插件里**没有任何一行**引用 PAPI，`player-name` 只能指向一个 i18n 键，所以玩家无法在 Hilltop 的名字里显示自己的 UserPrefix 前缀 —— 别的服靠 TAB-Bridge 把前缀桥到代理 TAB，但本插件的 `player-name` 走自己的渲染路径，那条链在这里是断的。现新增 `util/PlaceholderResolver`，在三个渲染点解析：`TabListManager.nameText`（即 `playerListName`）、`TabListManager.renderLine`、`ArenaScoreboard.renderLine`
