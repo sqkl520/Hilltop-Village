@@ -32,22 +32,14 @@
             <id>papermc</id>
             <url>https://repo.papermc.io/repository/maven-public/</url>
         </repository>
-        <!-- PlaceholderAPI 的发布仓库（不在 Maven Central）。 -->
-        <repository>
-            <id>placeholderapi</id>
-            <url>https://repo.extendedclip.com/releases/</url>
-        </repository>
     </repositories>
 
     <dependencies>
-        <!-- PlaceholderAPI：provided，不进 JAR。运行时由服务器上的 PAPI 提供；
-             缺席时 PlaceholderResolver 安静降级（见该类 javadoc）。 -->
-        <dependency>
-            <groupId>me.clip</groupId>
-            <artifactId>placeholderapi</artifactId>
-            <version>2.11.6</version>
-            <scope>provided</scope>
-        </dependency>
+        <!-- PlaceholderAPI 刻意<b>不</b>作为编译期依赖引入。
+             它的仓库 repo.extendedclip.com 实测只有约 2 KB/s，写成 provided 会让每次干净环境
+             构建都要从那里拉 900 KB 的 jar（实测下到 62% 超时），CI 上几乎必然失败。
+             本插件对它的用法只有一个静态方法，改成运行时反射调用
+             （见 util/PlaceholderResolver 的内嵌 Papi 类），构建链因此不再依赖那个源。 -->
         <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
