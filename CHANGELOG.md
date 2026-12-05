@@ -14,24 +14,6 @@
 > 那一整类。核心是一个**设计决定**：把「写盘成功 ⇒ registry 已重建」变成**不变量**，
 > 新增 `ArenaManager.writeDeploymentAndReload(...)`，把 admin 包里四处 `arenas.yml` 写路径
 > （`ArenaAdminService.saveArenas`、`AdminDeployManager.saveSpawnPoints` /
-> `saveShopNpcLocation` / 旧版 shop-npc 迁移）全部收编。不变量落地后 `L55`、`L56` 自动关闭；
-> 但报告 5.1 那条次级发现必须一起修 —— `loadSpawnPoints()` 只填 `savedSpawnPoints`，
-> 而 `gameManager.setSpawnPoints(...)` 全项目只在 `saveSpawnPoints()` 里调一次，于是即便 registry
-> 是新的，实例也会出现「deploy manager 持磁盘值、GameManager 持快照值」的分裂。`L4` 只做
-> `enabled` 翻转那一半（游戏参数改为「只对新实例生效」，文案同步改准）。`CF15` 补三条回归，
-> 每条都做过变异验证。
-> 测试套件 1080 → 1090 项（+10：`ArenaManagerTest` 新增 4 条
-> `writeDeploymentAndReload` 用例、`ArenaAdminWriteInvariantTest` 3 条、
-> `ReloadAppliesEnabledFlipTest` 3 条；Failures 0 / Errors 0 / Skipped 1）。
-> **行为变更（管理员可见）**：① admin 删点 / 加点后**不再需要** disable→enable 才会被传送逻辑看到，
-> registry 与磁盘在写盘那一刻就一致；② 手改 `arenas.yml` 的 `enabled: true/false` 后执行
-> `/hilltop reloadconfig` **会立即入队 / 退役**（旧实现永远不会，因为入队被 `arenasBefore == 0` 门控）；
-> ③ 手改 `game.*` 四个参数后 reloadconfig **只对之后新建的实例生效**，已加载的竞技场保持开局时数值
-> —— `messages.yml:1592` 与 `arenas.yml` 的两处 `game:` 注释已改成这个准确说法（旧文案笼统承诺
-> 「即可生效」）；④ `nodes.yml` 不可读时「重置竞技场」会**明确报 nodes 步骤失败**并中止，
-> 不再抹掉内存节点、删掉部署数据后报一次全绿；⑤ 重置结果里的「已清除商店 NPC 位置」不再可能
-> 双向撒谎。
-
 ### Fixed（2026-11-30 — 全量审计批 4 的**锐评返修轮**：2 个 BLOCKER + 8 个 MAJOR，10 项）
 
 > 批 4 的每条修复都拿了 `SHIP_WITH_FIXES`，但**锐评提出的问题一个都没修**——本波就是来修那 10 条的。
@@ -56,6 +38,30 @@
 - **【MAJOR / L18】`PlayerGoodsManager` 的 contents 段改为真的只有 36 格，盔甲与副手不再随往返丢失**：旧代码取 `getContents()`（**41** 格 = 36 主背包 + 4 盔甲 + 1 副手）存进 `snapshot.contents`，而 javadoc 声称它只有 36 格、`writeItems` 只序列化主背包段。两个后果：① `writeItems` 把 36..39（盔甲）也写进 `contents` 段，与紧随其后的 `armor` 段**重复**（磁盘上同一件盔甲两份）；② 读回来时 `readItems(..., 36)` 按 36 截断，41 格被静默缩回 36 格，`restore` 的「三写顺序补回」因此无米下锅。同一进程内的 `save → restore` 走未截断的内存快照，看不出问题；**重启之后才显形**。现改取 `getStorageContents()`（恰好 36 格），javadoc 写清 36/4/1 的算术与「三写顺序是载荷性的」
 - **【MAJOR / W2-R1】村民区块预载补上可判别的回归网**：M19 的机制一半是「`spawnAll` 对每个村民位置 `getChunkAt` 强制加载」——未加载区块里的同标记残留对 `world#getEntities()` 不可见，不预载就清不掉，上一局崩溃留下的孤儿会在同坐标再叠一只。而原有的三条 M19 用例全绿着通过「删掉预载循环」的变异：夹具把区块状态建模成一个 `spawnAll` 根本不读的布尔。现在夹具按**区块坐标**记录每次 `getChunkAt(Location)` 请求，并维护「站在没人请求过的区块里的实体」，`visibleEntities()` 把它们过滤掉；部署坐标每格跨 16 个方块，于是「每个位置各预载一次」与「随便预载了一次」在调用次数上可区分
 - **【MAJOR / M17 + M1】两条「每局必现」的修复改为从 `PlayerMoveEvent` 接线处验证**：原有用例是反射调 `executeSmash(player, data, distance, landing)`，落点由**测试自己**传进去——于是「调用处传的是 `player.getLocation()` 还是 `event.getTo()`」完全没被测到，而 M17 的缺陷恰恰就在那一行；M1 的 `setFallDistance(0f)` 藏在同一条事件分支里，同样删掉不红。现在两条新用例都驱动真实的 `PlayerMoveEvent`（Y=100 → Y=60，落点下方放实心方块让 `isPlayerOnGround` 为真），且刻意让玩家实体停在移动**之前**的位置——这正是 Paper 在 `absMoveTo` 之前派发事件时的真实形态
+### Fixed（2026-11-24 — 复核轮：三条审计条目实际未修 / 假绿）
+
+- **【L1】`MapRestoreManager` 的世界名大小写分裂**：journal 的写入键是 `world.getName()`（Bukkit 规范名），而读取时用的是调用方传进来的 `arenas.yml` 原始字符串（`ArenaInstance:1500` 传 `definition.getWorldName()`）。服主把世界名写成 `Hilltop_Arena1` 而 Bukkit 报 `hilltop_arena1` 时，两边键不同 → `journals.get` 取不到 → 走「日志为空」分支 → **回滚 0 个方块并报成功**，地图改动永久留在世界上且无任何告警。现改为先 `Bukkit.getWorld(name)` 拿规范名再查表；世界未加载时保持原名继续，让既有的 warning 照常报出来（不能把「世界未加载」与「世界名写错」压成同一种表现）
+- **【L4 假绿】`pendingDisableStopsAcceptingNewPlayers` 测的不是它声称的那道闸**：用例停在 `startGame()` 之后就断言 `addPlayer` 返回 false，而 `addPlayer` 里「ENDING/回滚期间是硬屏障」那道状态检查在 `hasPendingDisable` 闸**之后**同样返回 false。实测变异：把 `hasPendingDisable` 那句整个删掉，该用例仍然全绿 —— 它证明的是状态屏障。现改为先把实例 `setState(WAITING)`（生产里就是「本局打完、延迟重置结束」那一刻），只留 pendingDisable 一道防线；同样的变异现在会让它变红
+- **【W1-B 假绿】`gameParamsOnlyApplyToNewInstances` 缺 `@Test` 注解**，JUnit 5 从不执行它 —— 而 CHANGELOG 声称「游戏参数只对新实例生效」有覆盖。补注解后该测试真的跑了（`ReloadAppliesEnabledFlipTest` 由 5 项变 6 项），行为本身正确，此前只是零覆盖
+
+> `saveShopNpcLocation` / 旧版 shop-npc 迁移）全部收编。不变量落地后 `L55`、`L56` 自动关闭；
+> 但报告 5.1 那条次级发现必须一起修 —— `loadSpawnPoints()` 只填 `savedSpawnPoints`，
+> 而 `gameManager.setSpawnPoints(...)` 全项目只在 `saveSpawnPoints()` 里调一次，于是即便 registry
+> 是新的，实例也会出现「deploy manager 持磁盘值、GameManager 持快照值」的分裂。`L4` 只做
+> `enabled` 翻转那一半（游戏参数改为「只对新实例生效」，文案同步改准）。`CF15` 补三条回归，
+> 每条都做过变异验证。
+> 测试套件 1080 → 1090 项（+10：`ArenaManagerTest` 新增 4 条
+> `writeDeploymentAndReload` 用例、`ArenaAdminWriteInvariantTest` 3 条、
+> `ReloadAppliesEnabledFlipTest` 3 条；Failures 0 / Errors 0 / Skipped 1）。
+> **行为变更（管理员可见）**：① admin 删点 / 加点后**不再需要** disable→enable 才会被传送逻辑看到，
+> registry 与磁盘在写盘那一刻就一致；② 手改 `arenas.yml` 的 `enabled: true/false` 后执行
+> `/hilltop reloadconfig` **会立即入队 / 退役**（旧实现永远不会，因为入队被 `arenasBefore == 0` 门控）；
+> ③ 手改 `game.*` 四个参数后 reloadconfig **只对之后新建的实例生效**，已加载的竞技场保持开局时数值
+> —— `messages.yml:1592` 与 `arenas.yml` 的两处 `game:` 注释已改成这个准确说法（旧文案笼统承诺
+> 「即可生效」）；④ `nodes.yml` 不可读时「重置竞技场」会**明确报 nodes 步骤失败**并中止，
+> 不再抹掉内存节点、删掉部署数据后报一次全绿；⑤ 重置结果里的「已清除商店 NPC 位置」不再可能
+> 双向撒谎。
+
 - **【MAJOR / L4-FLIP-SWALLOWED】`enabled` 翻转的比较基线改为「上次重载确认过的值」，不再用当前 registry**：A1 的不变量「写盘成功 ⇒ 立即 `ArenaManager.load()`」把每一次 admin 写盘（向导点击、部署命令、管理 GUI 的删点/删村/删节点）都变成了隐式重建。于是「管理员手改 `enabled` → 在游戏里点一下向导 → 执行 `/hilltop reloadconfig`」这条再普通不过的序列里，「重载前快照」已经被那次写盘提前刷新成新值，翻转永远检测不到，竞技场既不入队也不退役——而文案承诺它立即生效。现在改用一份只由 `reloadDefinitions()` 维护的基线（`lastAppliedEnabled`）：admin 写盘不会动它，于是无论中间插了多少次隐式重建，下一次 reloadconfig 比较的仍然是管理员上次确认过的状态。启动时（`loadArenaDefinitions`）也建立基线，堵住「启动后第一次 reloadconfig 拿重载后 registry 自比」的同款死角
 - **【MAJOR / L4-MIDMATCH-WARNING-LIES】对局中请求的退役改为「打完这一局真的退役」**：`enabled` 由 true 翻成 false 而该竞技场正在打（RUNNING / WAVE_INTERMISSION / STARTING）时，`disableArena` 返回 `arena-disable-in-progress`，旧代码打一条「本局照常打完，之后不会再被启用」的 WARNING——但**没有任何东西兑现它**：不记录、不在对局结束时复查、实例自己的定义快照里 `enabled` 仍是 true。结果是对局打完后它照常停在 READY、可加入、还能自动开下一局。现在把请求记进 `pendingDisables`，由 `ArenaInstance.completeResetAfterRestore()`（实例回到空闲 WAITING 时）回调 `applyPendingDisable` 兑现；兑现前重新读一次文件的 `enabled`（管理员若在对局期间改回 true 则撤销请求）；待退役期间 `addPlayer` 直接拒绝，避免它一局接一局地开下去。WARNING 文案同步改成事实：「本局打完后就退役（在此之前仍可加入）」
 

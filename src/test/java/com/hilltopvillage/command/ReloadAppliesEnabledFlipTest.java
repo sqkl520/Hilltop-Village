@@ -256,13 +256,30 @@ class ReloadAppliesEnabledFlipTest extends MockBukkitTestBase {
         runReloadconfig();
         assertTrue(arenaManager.hasPendingDisable(FLIP_ARENA_ID), "前置条件：请求已登记");
 
-        // 让这一局结束（stopGame → 延迟重置期间实例仍是 ENDING，addPlayer 本来也会被状态拦住）。
-        // 这里断言的是更早的一层：即便状态回到 WAITING，pendingDisable 也必须拦住加入。
+        // ★ 必须先让实例真的回到 WAITING 再断言 —— 否则测的不是 pendingDisable 这道闸。
+        //
+        //   旧写法停在 startGame() 之后就直接断言 false，而 addPlayer 里「ENDING/回滚期间是硬屏障」
+        //   那道状态检查在 pendingDisable 闸<b>之后</b>同样返回 false。实测变异：把 hasPendingDisable
+        //   那句整个删掉，这个用例依然 6/6 全绿 —— 它证明的其实是状态屏障，不是它声称的那道闸。
+        //   这里直接把状态推回 WAITING（生产里就是「本局打完、延迟重置结束」的那一刻），
+        //   于是只剩下 pendingDisable 一道防线，删掉它这条必然变红。
+        live.setState(GameState.WAITING);
+        assertEquals(GameState.WAITING, live.getState(), "前置条件：实例已回到可接受加入的状态");
+
         PlayerMock newcomer = server.addPlayer("Newcomer");
         assertFalse(live.addPlayer(newcomer),
                 "★ 已排定退役的竞技场不得再收新玩家 —— 收进来就意味着它还能再开一局，"
                         + "与「本局打完后不再启用」直接矛盾");
     }
+
+    /**
+     * 游戏参数（非 enabled）的改动只对<b>之后新建的实例</b>生效，在打的这一局沿用开局快照。
+     *
+     * <p>此前这个方法漏了 {@code @Test}，JUnit 5 从不执行它 —— 于是 CHANGELOG 声称「游戏参数只对新实例
+     * 生效」有覆盖，实际零覆盖。补注解之后它才真的跑。</p>
+     */
+    @Test
+    @DisplayName("游戏参数改动只对新实例生效，在打的局沿用开局快照")
     void gameParamsOnlyApplyToNewInstances() throws IOException {
         writeArenasYml(true, 2);
         arenaManager.reloadDefinitions();

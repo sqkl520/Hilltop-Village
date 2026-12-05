@@ -512,6 +512,20 @@ public class MapRestoreManager implements Listener {
         requirePrimaryThread();
         if (worldName == null || worldName.isBlank()) return false;
 
+        // L1：journal 的写入键是 world.getName()（Bukkit 的规范名），而调用方传进来的是
+        // arenas.yml 里那句原始字符串（ArenaInstance:1500 传 definition.getWorldName()）。
+        // 服主把 arenas.yml 的世界名写成 Hilltop_Arena1、而 Bukkit 报的是 hilltop_arena1 时，
+        // 两边键不同 → journals.get 取不到 → 走下面「日志为空」分支 → 回滚 0 个方块并<b>报成功</b>，
+        // 地图改动永久留在世界上且没有任何告警。
+        //
+        // Bukkit.getWorld(name) 本身大小写不敏感，所以先拿 World 再取它的规范名，两处键就对齐了。
+        // 世界没加载时保持原名往下走，让后面那句 warning 照常报出来（不要在这里静默改成 false，
+        // 否则「世界未加载」与「世界名写错」会变成同一种表现）。
+        World resolved = Bukkit.getWorld(worldName);
+        if (resolved != null) {
+            worldName = resolved.getName();
+        }
+
         RestoreOperation active = activeRestores.get(worldName);
         if (active != null) {
             active.addCompletionCallback(onComplete);
