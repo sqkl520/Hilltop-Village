@@ -249,8 +249,15 @@ class YamlFilesTest {
     @DisplayName("arenas 哨兵：只有「没有 arenas 段」才是 fatal；空 arenas / 坏 schema-version 只告警")
     void arenasSentinelFatalsOnlyWhenItCannotBeArenasConfig() {
         assertFatal(YamlFiles.arenasValidator(), "schema-version: 2\n", "顶层有内容却没有 arenas 段");
-        assertFatal(YamlFiles.arenasValidator(), "arenas: []\n", "arenas 不是段");
+        assertFatal(YamlFiles.arenasValidator(), "arenas: not-a-section\n", "arenas 是标量，不可能是配置");
         assertFatal(YamlFiles.arenasValidator(), "# 只有注释\n", "没有 YAML 文档");
+
+        // CF9 后半：`arenas: []` 与 `arenas: {}` 语义都是「0 个竞技场」，必须同档 WARNING。
+        // 旧实现让 `[]` 掉进 instanceof 失败 → fatal → 整份文件改名隔离、闸门锁只读、
+        // ensureFile 因 .corrupt 存在而拒绝重建模板 —— 零竞技场且只能重启才能恢复；
+        // 而同样意图写成 `{}` 只是 WARNING。这种不对称本身就是缺陷，这条断言把它钉住。
+        assertWarning(YamlFiles.arenasValidator(), "arenas: []\n",
+                "空列表与空段同义（0 个竞技场），不得当 fatal");
 
         // CF9：这两种曾是 fatal（整份文件改名 + 拒绝从模板重建），现在只告警。
         assertWarning(YamlFiles.arenasValidator(),

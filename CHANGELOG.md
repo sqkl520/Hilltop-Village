@@ -40,6 +40,13 @@
 - **【MAJOR / M17 + M1】两条「每局必现」的修复改为从 `PlayerMoveEvent` 接线处验证**：原有用例是反射调 `executeSmash(player, data, distance, landing)`，落点由**测试自己**传进去——于是「调用处传的是 `player.getLocation()` 还是 `event.getTo()`」完全没被测到，而 M17 的缺陷恰恰就在那一行；M1 的 `setFallDistance(0f)` 藏在同一条事件分支里，同样删掉不红。现在两条新用例都驱动真实的 `PlayerMoveEvent`（Y=100 → Y=60，落点下方放实心方块让 `isPlayerOnGround` 为真），且刻意让玩家实体停在移动**之前**的位置——这正是 Paper 在 `absMoveTo` 之前派发事件时的真实形态
 ### Fixed（2026-11-24 — 复核轮：三条审计条目实际未修 / 假绿）
 
+### Fixed（2026-11-24 — 复核轮二：CF9 剩余死链 + 两处假绿）
+
+- **【CF9 后半】`arenas: []` 不再被当成损坏**：`arenas: []`（列表写法）与 `arenas: {}`（空段）语义都是「0 个竞技场」，但旧实现让列表写法掉进 `instanceof ConfigurationSection` 失败分支 → **fatal** → 整份 `arenas.yml` 被改名成 `.corrupt.<时间戳>`、registry 清空、闸门锁只读、`ensureFile` 因 `.corrupt` 存在而**拒绝从模板重建** → 零竞技场 + 全部写盘被拒 + 改名回来还会被再次隔离，只能重启。而同样的意图写成 `{}` 只是 WARNING —— 这种不对称本身就是缺陷。现列表写法与空段同档（WARNING），标量（如 `arenas: not-a-section`）仍为 fatal
+- **【L18 半】补测副手物品写回**：`restoreWritesContentsBeforeArmor` 只断言了 `setContents` 与 `setArmorContents` 的先后，**从未断言 `setItemInOffHand`** —— 方法名里写了它，断言里没有。实测变异：把生产代码里整个 `if (snapshot.offHand != null) { setItemInOffHand(...) }` 块删掉，全套测试依然全绿。后果是玩家每次离场**永久丢失副手物品**（盾牌、不死图腾就在那儿）。新增 `restoreWritesOffHandItem` 用 spy 监视写入调用本身
+- **【W1-A 半】补测「WARNING 档也解除只读锁」**：`YamlFileGate.load` 的解锁判据是 `readFromDisk()` 而不是 `status()==OK`，注释里特意写了「若写成枚举 OK，将来新增任何可用但带告警的状态都会静默失去解封能力」。但**没有任何用例走过这条路** —— 实测把判据改回 `status()==OK` 全套全绿。新增用例制造真实的「先锁只读、再读到 WARNING 档文件」路径，变异验证：改回 `status()==OK` 后它变红
+
+
 - **【L1】`MapRestoreManager` 的世界名大小写分裂**：journal 的写入键是 `world.getName()`（Bukkit 规范名），而读取时用的是调用方传进来的 `arenas.yml` 原始字符串（`ArenaInstance:1500` 传 `definition.getWorldName()`）。服主把世界名写成 `Hilltop_Arena1` 而 Bukkit 报 `hilltop_arena1` 时，两边键不同 → `journals.get` 取不到 → 走「日志为空」分支 → **回滚 0 个方块并报成功**，地图改动永久留在世界上且无任何告警。现改为先 `Bukkit.getWorld(name)` 拿规范名再查表；世界未加载时保持原名继续，让既有的 warning 照常报出来（不能把「世界未加载」与「世界名写错」压成同一种表现）
 - **【L4 假绿】`pendingDisableStopsAcceptingNewPlayers` 测的不是它声称的那道闸**：用例停在 `startGame()` 之后就断言 `addPlayer` 返回 false，而 `addPlayer` 里「ENDING/回滚期间是硬屏障」那道状态检查在 `hasPendingDisable` 闸**之后**同样返回 false。实测变异：把 `hasPendingDisable` 那句整个删掉，该用例仍然全绿 —— 它证明的是状态屏障。现改为先把实例 `setState(WAITING)`（生产里就是「本局打完、延迟重置结束」那一刻），只留 pendingDisable 一道防线；同样的变异现在会让它变红
 - **【W1-B 假绿】`gameParamsOnlyApplyToNewInstances` 缺 `@Test` 注解**，JUnit 5 从不执行它 —— 而 CHANGELOG 声称「游戏参数只对新实例生效」有覆盖。补注解后该测试真的跑了（`ReloadAppliesEnabledFlipTest` 由 5 项变 6 项），行为本身正确，此前只是零覆盖

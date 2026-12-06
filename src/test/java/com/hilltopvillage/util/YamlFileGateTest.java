@@ -294,4 +294,38 @@ class YamlFileGateTest {
             return records.stream().map(LogRecord::getMessage).toList();
         }
     }
+
+    /**
+     * 解锁判据必须是 readFromDisk()，不能是 status() == OK。
+     *
+     * <p>闸门在「文件长得不像配置」时给 OK_WITH_WARNING —— 那种状态读到且可用，理应解除只读锁。
+     * 若判据写成枚举 OK，管理员修好文件后 reload 仍然解不了锁，而日志说文件已可用。
+     * 实测变异：把 readFromDisk() 改回 status() == OK，全套测试依然全绿 ——
+     * 此前没有任何用例走过「先锁定、再读到一个 WARNING 档文件」这条路径。</p>
+     *
+     * <p>本用例用真实的「非典型但合法」内容制造 WARNING 档：0 个竞技场的列表写法
+     * （CF9 之后它与空段写法同档，只是非典型）。</p>
+     */
+    @Test
+    @DisplayName("★ 非典型但合法的文件（WARNING 档）reload 后必须解除只读锁")
+    void warningStatusUnlocksOnReload(@TempDir Path dir) throws IOException {
+        File file = dir.resolve("arenas.yml").toFile();
+        YamlFileGate gate = new YamlFileGate(file, YamlFiles.arenasValidator(), LOG);
+
+        // 先让闸门进入只读：一份读不动的内容
+        Files.writeString(file.toPath(), "# header\nschema-version: 2\n", StandardCharsets.UTF_8);
+        gate.load();
+        assertTrue(gate.isReadOnly(), "前置条件：不可用内容应锁只读");
+
+        // 再写回「非典型但合法」的内容：0 个竞技场的列表写法
+        Files.writeString(file.toPath(), "arenas: []\n", StandardCharsets.UTF_8);
+        YamlFiles.Loaded reloaded = gate.load();
+
+        assertTrue(reloaded.readFromDisk(), "前置条件：非典型但合法的内容应判为「读到且可用」");
+        assertEquals(YamlFiles.Status.OK_WITH_WARNING, reloaded.status(),
+                "前置条件：空列表是 WARNING 档（不是 OK，也不是 fatal）");
+        assertFalse(gate.isReadOnly(),
+                "★ WARNING 档也必须解除只读锁。这里若仍为 true，说明解锁判据被改成了 "
+                        + "status()==OK —— 管理员修好文件后 reload 解不了锁，而日志说文件已可用");
+    }
 }

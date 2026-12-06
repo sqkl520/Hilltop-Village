@@ -448,7 +448,22 @@ public final class YamlFiles {
             // ② 顶层必须有 arenas 段——截在 arenas 段之前的文件不会有它。
             //    这一条保留 fatal：顶层有内容却没有 arenas 段时，本文件对加载器毫无意义，
             //    而同层的 lobby / 大厅出生点等配置只能靠隔离现场保住（那些键写不回去）。
-            if (!(yaml.get("arenas") instanceof ConfigurationSection arenas)) {
+            //
+            //    CF9 后半：`arenas: []`（列表写法）必须和 `arenas: {}` 同等对待。
+            //    两者语义都是「0 个竞技场」，而列表写法是管理员想清空时更自然的选择。
+            //    旧实现让 `[]` 掉进下面这个 instanceof 失败分支 → fatal → 整份文件被改名隔离
+            //    → registry 清空、闸门锁只读、ensureFile 因 .corrupt 存在而拒绝从模板重建
+            //    → 零竞技场 + 全部写盘被拒 + 改名回来还会再次被隔离，只能重启。
+            //    同一种意图写成 `{}` 却只是 WARNING —— 这种不对称本身就是缺陷。
+            Object arenasNode = yaml.get("arenas");
+            if (arenasNode instanceof java.util.List<?> list && list.isEmpty()) {
+                // 空列表 = 合法的「0 个竞技场」，与 `{}` 同档
+                return schemaWarning == null
+                        ? Verdict.warning("the 'arenas' section is an empty list (0 arenas will load);"
+                                + " add arenas and run /hilltop reloadconfig")
+                        : Verdict.warning(schemaWarning + " (0 arenas declared)");
+            }
+            if (!(arenasNode instanceof ConfigurationSection arenas)) {
                 return Verdict.fatal("top-level 'arenas' section is missing");
             }
             Set<String> arenaIds = arenas.getKeys(false);

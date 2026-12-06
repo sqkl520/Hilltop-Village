@@ -370,4 +370,40 @@ class PlayerGoodsManagerTest extends MockBukkitTestBase {
         assertEquals(1, manager.pendingUuids().size(),
                 "重复 save 产生了多份快照：" + manager.pendingUuids());
     }
+
+    /**
+     * <b>L18 的第三半：副手物品必须真的被写回。</b>
+     *
+     * <p>为什么单独钉：上面那条顺序测试只断言了 {@code setContents} 与 {@code setArmorContents}
+     * 的先后，<b>从未断言 {@code setItemInOffHand}</b> —— 方法名里写了它，断言里没有。
+     * 实测变异：把生产代码里整个 {@code if (snapshot.offHand != null) { setItemInOffHand(...) }}
+     * 块删掉，全套 1103 项测试<b>依然全绿</b>。而后果是玩家每次离场都永久丢失副手物品 ——
+     * 盾牌、不死图腾这类东西就放在副手。</p>
+     *
+     * <p>判据不能用「读回来 inventory 的副手槽」：MockBukkit 的 setContents 会清空该槽，
+     * 真实写回与否取决于生产代码是否显式重建。这里直接监视调用本身。</p>
+     */
+    @Test
+    @DisplayName("★ L18：restore 必须把副手物品写回去（不写 = 每次离场永久丢副手）")
+    void restoreWritesOffHandItem() {
+        ItemStack totem = new ItemStack(Material.TOTEM_OF_UNDYING);
+        doReturn(totem.clone()).when(inventory).getItemInOffHand();
+        giveItem(Material.DIAMOND, 3);
+        assertTrue(manager.save(player), "save 应新建快照");
+
+        java.util.List<ItemStack> offHandWrites = new java.util.ArrayList<>();
+        doAnswer(invocation -> {
+            offHandWrites.add(invocation.getArgument(0));
+            return null;
+        }).when(inventory).setItemInOffHand(any(ItemStack.class));
+
+        assertTrue(manager.restore(player), "restore 应成功");
+
+        assertEquals(1, offHandWrites.size(),
+                "★ restore 必须恰好写一次副手槽。这里若为 0，说明生产代码里那段 "
+                        + "setItemInOffHand 被删了或绕过了 —— 玩家每次离场会永久丢失副手物品");
+        assertNotNull(offHandWrites.get(0), "写回的副手物品不该是 null");
+        assertEquals(Material.TOTEM_OF_UNDYING, offHandWrites.get(0).getType(),
+                "写回的必须是快照里那件副手物品，而不是别的东西");
+    }
 }
