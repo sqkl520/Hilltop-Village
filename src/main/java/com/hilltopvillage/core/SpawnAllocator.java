@@ -24,16 +24,16 @@ import java.util.List;
 public final class SpawnAllocator {
 
     /** 每个点的欠账：发的少 → 债大 → 优先补。键是「洗牌后的本轮顺序」里的位置。 */
-    private final double[] debt;
+    private double[] debt;
 
     /** 本轮洗牌后的点序（装的是原始点下标）。 */
     private final List<Integer> order;
 
     /** 本波已计划（已从分配器领走）的数量，按原始点下标记。 */
-    private final int[] planned;
+    private int[] planned;
 
     /** 本波实际送达（placement 成功）的数量，按原始点下标记。 */
-    private final int[] delivered;
+    private int[] delivered;
 
     /** 本波预算：还剩多少只没分配。 */
     private int remainingBudget;
@@ -61,6 +61,42 @@ public final class SpawnAllocator {
         }
         Collections.shuffle(order);
         return new SpawnAllocator(order, Math.max(0, budget));
+    }
+
+    /**
+     * 在<b>既有实例</b>上开新一波：洗牌点序、清空本波记账，<b>保留跨波欠账</b>。
+     *
+     * <p>锐评 dd300e1 指出：三处批次路径各自 {@code beginWave} 建局部实例、波结束丢弃，
+     * 「跨波欠账收敛」（作者定稿 D10 的三性质之一）实际不存在。修复是让 WaveManager 持有
+     * 一个实例、每波调本方法 —— 欠账跨波保留，「上一波拿多了的点」这一波自动被补别人。</p>
+     *
+     * <p><b>点数变化</b>（管理员对局中增删刷怪点）：debt/planned/delivered 数组按新点数重建。
+     * 重建即丢欠账 —— 这是刻意的：点的身份（坐标）可能已经完全不同，保留旧账只会把
+     * 「旧点 1 的债」错记到「新点 1」头上。打一条 DEBUG 由调用方决定是否输出。</p>
+     *
+     * @param pointCount 本波开始时的刷怪点数（调用方每次现读 liveSize）
+     * @param budget     本波总预算
+     */
+    public void beginNextWave(int pointCount, int budget) {
+        if (pointCount < 0) pointCount = 0;
+        if (pointCount != debt.length) {
+            debt = new double[pointCount];
+            planned = new int[pointCount];
+            delivered = new int[pointCount];
+        } else {
+            java.util.Arrays.fill(planned, 0);
+            java.util.Arrays.fill(delivered, 0);
+        }
+        List<Integer> newOrder = new ArrayList<>(pointCount);
+        for (int i = 0; i < pointCount; i++) newOrder.add(i);
+        // 洗牌打破「先刷的必在点 1」的可预测性。测试边界（锐评 dd300e1 #2 实测）：
+        // 删掉这一行，全部测试仍然全绿 —— 「顺序随机」与断言的「数量均等」正交，
+        // 无法用行为断言钉住，只能靠这行注释和 review 留意。它不是无测试的关键逻辑：
+        // 即便丢失，损失的只是顺序可预测性，数量均等（欠账保证）完全不受影响。
+        Collections.shuffle(newOrder);
+        order.clear();
+        order.addAll(newOrder);
+        remainingBudget = Math.max(0, budget);
     }
 
     /**

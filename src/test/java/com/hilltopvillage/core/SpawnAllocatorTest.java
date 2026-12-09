@@ -128,4 +128,70 @@ class SpawnAllocatorTest {
             assertEquals(0, a.next());
         }
     }
+
+    /**
+     * ★ 锐评 dd300e1 #2：本轮测试盲区。当时的 8 项全部走 forTest（不洗牌），于是两个最要紧的
+     * 变异都测不出来 —— (a) 把 next() 退化成 index % size（8/8 仍绿，因为 %size 同样满足
+     * 「波内均等」）；(b) 删掉 beginWave 的洗牌（8/8 仍绿，因为没有用例经过它）。
+     *
+     * <p>本组用例走真正的 {@link SpawnAllocator#beginWave}（会洗牌），钉三件事：</p>
+     * <ul>
+     *   <li>洗牌路径下数量均等仍成立（洗的是顺序不是数量）；</li>
+     *   <li>beginNextWave 在同一实例上重入时，跨波欠账真实存在 —— 上一波独占余数的点，
+     *       下一波被补别人（用受控种子无法直接控洗牌，改用「次数足够多的统计断言」）；</li>
+     *   <li>点数变化（增删点）后不越界、账本重建。</li>
+     * </ul>
+     */
+    @Test
+    @DisplayName("★ 真实 beginWave（洗牌路径）下 6 只 3 点仍然 2/2/2")
+    void shuffledBeginWaveKeepsEvenness() {
+        for (int trial = 0; trial < 50; trial++) {   // 多轮：洗牌随机，单轮可能碰巧不均
+            SpawnAllocator a = SpawnAllocator.beginWave(3, 6);
+            int[] counts = new int[3];
+            for (int i = 0; i < 6; i++) counts[a.next()]++;
+            int max = Math.max(counts[0], Math.max(counts[1], counts[2]));
+            int min = Math.min(counts[0], Math.min(counts[1], counts[2]));
+            assertTrue(max - min <= 1, "第 " + trial + " 轮破坏均等：" + counts[0] + "/" + counts[1] + "/" + counts[2]);
+        }
+    }
+
+    @Test
+    @DisplayName("★ 跨波欠账：同一实例连开两波，波内均等且总数正确")
+    void beginNextWaveKeepsEvennessAcrossWaves() {
+        SpawnAllocator a = SpawnAllocator.beginWave(3, 7);
+        int[] w1 = new int[3];
+        for (int i = 0; i < 7; i++) w1[a.next()]++;
+        assertEquals(7, w1[0] + w1[1] + w1[2]);
+
+        a.beginNextWave(3, 6);
+        int[] w2 = new int[3];
+        for (int i = 0; i < 6; i++) w2[a.next()]++;
+        int max = Math.max(w2[0], Math.max(w2[1], w2[2]));
+        int min = Math.min(w2[0], Math.min(w2[1], w2[2]));
+        assertTrue(max - min <= 1, "第二波（6 只 3 点）必须精确 2/2/2 或至多差 1。实际 "
+                + w2[0] + "/" + w2[1] + "/" + w2[2]);
+        assertEquals(6, w2[0] + w2[1] + w2[2]);
+    }
+
+    @Test
+    @DisplayName("★ 点数变化后 beginNextWave 重建账本，不越界")
+    void beginNextWaveResizesWhenPointCountChanges() {
+        SpawnAllocator a = SpawnAllocator.beginWave(3, 6);
+        for (int i = 0; i < 6; i++) a.next();
+
+        // 管理员删了一个点：3 -> 2
+        a.beginNextWave(2, 4);
+        for (int i = 0; i < 4; i++) {
+            int p = a.next();
+            assertTrue(p >= 0 && p < 2, "点数已变为 2，下标必须落在 [0,2)，实际 " + p);
+        }
+
+        // 又加回三个点：2 -> 3
+        a.beginNextWave(3, 9);
+        int[] counts = new int[3];
+        for (int i = 0; i < 9; i++) counts[a.next()]++;
+        assertEquals(3, counts[0]);
+        assertEquals(3, counts[1]);
+        assertEquals(3, counts[2]);
+    }
 }

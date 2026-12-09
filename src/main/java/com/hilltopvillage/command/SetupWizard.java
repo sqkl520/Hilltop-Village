@@ -646,8 +646,11 @@ public class SetupWizard implements Listener {
         inv.setItem(47, makeItem(Material.FIREWORK_STAR, lang.getFor(player, "setup.btn-show-particles"),
                 lang.getFor(player, "setup.btn-particles-lore-mobspawn"), "setup-mob-show-particles"));
         // slot 49: add current location
-        inv.setItem(49, makeItem(Material.EMERALD_BLOCK, lang.getFor(player, "setup.btn-add"),
-                lang.getFor(player, "setup.btn-add-lore"), "setup-add-mobspawn"));
+        // lore 用独立的 btn-add-mobspawn-lore（锐评 dd300e1 #3）：btn-add-lore 已改成
+        // 玩家出生点专属文案（讲「玩家平均分配」），刷怪点 GUI 复用它会让管理员在
+        // 刷怪点加号上读到玩家的说明
+        inv.setItem(49, makeItem(Material.EMERALD_BLOCK, lang.getFor(player, "setup.btn-add-mobspawn"),
+                lang.getFor(player, "setup.btn-add-mobspawn-lore"), "setup-add-mobspawn"));
         // slot 51: F-9 返回总览（[完成] 已统一收敛到总览 GUI，此处不再放第二个完成按钮）
         inv.setItem(51, makeItem(Material.RED_STAINED_GLASS_PANE,
                 lang.getFor(player, "setup.btn-back-overview"), "setup-mob-back-overview"));
@@ -942,8 +945,13 @@ public class SetupWizard implements Listener {
 
     // === Step 5: 待保护村民（聊天栏模式，可跳过） ===
     private void showStepVillagers(Player player, SetupSession s) {
+        // deploy(player) 可为 null（锐评 dd300e1 #5）：goto 不做世界守卫、可由过期聊天按钮进入，
+        // 会话建立后竞技场定义被删/世界被卸载时按 arenaId 反查不到 GameManager。
+        // 旧的 goto 路径只发按钮、从不触 deploy()，改为同源入口后必须自兜。
+        AdminDeployManager d = deploy(player);
+        int villagerCount = d == null ? 0 : d.getVillagers().size();
         String msg = lang.getFor(player, "setup.step5-villagers",
-                "5", String.valueOf(TOTAL_STEPS), String.valueOf(deploy(player).getVillagers().size()));
+                "5", String.valueOf(TOTAL_STEPS), String.valueOf(villagerCount));
         player.sendMessage(LegacyComponentSerializer.legacySection().deserialize(msg));
         // 进入第 5 步：同步预览实体（重连/重入时也能看到已登记村民的位置与序号）
         syncVillagerPreviews(player);

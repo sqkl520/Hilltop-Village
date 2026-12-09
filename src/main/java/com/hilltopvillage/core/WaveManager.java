@@ -33,6 +33,18 @@ public class WaveManager {
 
     private final GameManager gameManager;
     private final Set<LivingEntity> activeMobs;
+    /**
+     * 跨波持久的均分分配器（作者定稿 D10 的「跨波收敛」）。
+     *
+     * <p>锐评 dd300e1 时发现的缺口：三处批次路径各自 {@code beginWave} 建局部实例、波结束丢弃，
+     * 于是「跨波欠账」实际不存在 —— 类 javadoc 与提交信息声称的收敛是假的。现改为<b>一个实例
+     * 用到底</b>：{@code beginWave} 每波只洗牌点序、清空本波记账，欠账（debt）跨波保留，
+     * 「上一波拿多了的点」这一波自动被补别人。</p>
+     *
+     * <p>点数变化时的重置在 {@code beginWave} 内部处理（长度不符即重建 debt 数组）——
+     * 管理员对局中增删刷怪点后，欠账按新点数从头累计，不会越界。</p>
+     */
+    private SpawnAllocator allocator;
     private final Random random;
     /** 当前波次的刷怪任务句柄；null 表示没有正在进行的刷怪任务 */
     private BukkitTask spawnTask;
@@ -80,6 +92,9 @@ public class WaveManager {
         this.activeMobs = ConcurrentHashMap.newKeySet();
         this.airdropTasks = ConcurrentHashMap.newKeySet();
         this.airdropKey = new NamespacedKey(gameManager.getPlugin(), "airdrop-mob");
+        // 空分配器占位：第一次 spawnWave 之前不会有任何调用；beginNextWave 会在点数为 0 时
+        // 也正确处理（next() 返回 -1，批次路径走 legacy 环形回退）
+        this.allocator = SpawnAllocator.beginWave(0, 0);
         this.monsterIdKey = new NamespacedKey(gameManager.getPlugin(), "monster-id");
         this.waveMobKey = new NamespacedKey(gameManager.getPlugin(), WAVE_MOB_KEY_NAME);
         this.random = new Random();
@@ -136,7 +151,7 @@ public class WaveManager {
         // 均分分配器（第一期）：预算 = remaining。批次循环里每只怪先向分配器领点，
         // 点位安全化失败时 refund —— 失败的份额留在该点欠账里，下一只优先补回别的点。
         // 每次现读 liveSize：GameManager 的点位视图可能在批次之间被整体替换，本类不缓存。
-        final SpawnAllocator allocator = SpawnAllocator.beginWave(
+        allocator.beginNextWave(
                 gameManager.getMobSpawnPointsView().size(), remaining);
 
         spawnTask = new BukkitRunnable() {
@@ -250,7 +265,7 @@ public class WaveManager {
         final int total = spawnQueue.size();
         final int[] spawned = {0};
         // 均分分配器（第一期）：精确配比路径同样按点均分 —— 需求 1 不分路径。
-        final SpawnAllocator allocator = SpawnAllocator.beginWave(
+        allocator.beginNextWave(
                 gameManager.getMobSpawnPointsView().size(), total);
         spawnTask = new BukkitRunnable() {
             @Override
@@ -344,7 +359,7 @@ public class WaveManager {
         }
 
         // 均分分配器（第一期）：默认波（5+2×波数 只原版僵尸）同样均分。
-        final SpawnAllocator allocator = SpawnAllocator.beginWave(
+        allocator.beginNextWave(
                 gameManager.getMobSpawnPointsView().size(), count);
         spawnTask = new BukkitRunnable() {
             @Override
