@@ -1694,13 +1694,17 @@ public class SetupWizard implements Listener {
                     } else {
                         clearVillagerPreviews(player);
                     }
-                    // 根据目标步骤发送相应消息
+                    // 根据目标步骤发送相应消息。
+                    // goto 必须走与 showStep 相同的入口（含说明文字），不能只发按钮 ——
+                    // [跳到第 N 步]/[重新显示第 N 步] 的使用者很可能刚回来，缺少上下文
+                    // 就是「只有按钮没有做法」这个报告的根源。case 1/2/6/7 本就与 showStep
+                    // 同源；3/4/5 此前只发按钮行，是仅有的三处分叉。
                     switch (targetStep) {
                         case 1: sendStepWorldMessage(player, s); break;
                         case 2: sendStepCoreMessage(player, s); break;
-                        case 3: sendSpawnButtons(player); break;
-                        case 4: sendNodeButtons(player); break;
-                        case 5: sendVillagerButtons(player); break;
+                        case 3: showStepSpawns(player, s); break;
+                        case 4: showStepNodes(player, s); break;
+                        case 5: showStepVillagers(player, s); break;
                         case 6: sendStepShopMessage(player, s); break;
                         case 7: showStepPreview(player, s); break;
                         // P2-7：goto 8 此前只发提示不触发收尾（step=8 落盘但恢复守卫拒绝 →

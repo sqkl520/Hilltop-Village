@@ -133,6 +133,12 @@ public class WaveManager {
         int[] remainingRef = {remaining};
         int[] spawnedCount = {0};
 
+        // 均分分配器（第一期）：预算 = remaining。批次循环里每只怪先向分配器领点，
+        // 点位安全化失败时 refund —— 失败的份额留在该点欠账里，下一只优先补回别的点。
+        // 每次现读 liveSize：GameManager 的点位视图可能在批次之间被整体替换，本类不缓存。
+        final SpawnAllocator allocator = SpawnAllocator.beginWave(
+                gameManager.getMobSpawnPointsView().size(), remaining);
+
         spawnTask = new BukkitRunnable() {
             @Override
             public void run() {
@@ -152,9 +158,13 @@ public class WaveManager {
                 while (batchCount < SPAWN_BATCH_SIZE && spawnedCount[0] < remainingRef[0]) {
                     String selectedType = weightSelect(waveConfig, totalWeight);
                     if (selectedType != null) {
-                        Location spawnLoc = getRandomSpawnLocation();
+                        int pointIndex = allocator.next();
+                        Location spawnLoc = locateForPoint(pointIndex);
                         if (spawnLoc != null) {
                             spawnCustomMob(selectedType, spawnLoc);
+                            allocator.recordDelivered(pointIndex);
+                        } else {
+                            allocator.refund(pointIndex);
                         }
                     }
                     spawnedCount[0]++;
@@ -164,6 +174,10 @@ public class WaveManager {
                 if (spawnedCount[0] >= remainingRef[0]) {
                     // 本波刷怪自然结束：先置空句柄，再回调（回调内若再次 spawnWave 会写入新句柄），
                     // 最后取消自身。外部取消（游戏结束）不会走到这里，因此不会误触发 onComplete。
+                    String distReport = allocator.report();
+                    if (distReport != null) {
+                        gameManager.getPlugin().getLogger().info("Wave mob distribution: " + distReport);
+                    }
                     spawnTask = null;
                     if (onComplete != null) onComplete.run();
                     cancel();
@@ -235,6 +249,9 @@ public class WaveManager {
         // ④ 分批：与正常路径相同的 3 tick / 2 只节奏
         final int total = spawnQueue.size();
         final int[] spawned = {0};
+        // 均分分配器（第一期）：精确配比路径同样按点均分 —— 需求 1 不分路径。
+        final SpawnAllocator allocator = SpawnAllocator.beginWave(
+                gameManager.getMobSpawnPointsView().size(), total);
         spawnTask = new BukkitRunnable() {
             @Override
             public void run() {
@@ -247,9 +264,13 @@ public class WaveManager {
                 int batchCount = 0;
                 while (batchCount < SPAWN_BATCH_SIZE && spawned[0] < total) {
                     String selectedType = spawnQueue.get(spawned[0]);
-                    Location spawnLoc = getRandomSpawnLocation();
+                    int pointIndex = allocator.next();
+                    Location spawnLoc = locateForPoint(pointIndex);
                     if (spawnLoc != null) {
                         spawnCustomMob(selectedType, spawnLoc);
+                        allocator.recordDelivered(pointIndex);
+                    } else {
+                        allocator.refund(pointIndex);
                     }
                     spawned[0]++;
                     batchCount++;
@@ -257,6 +278,10 @@ public class WaveManager {
 
                 if (spawned[0] >= total) {
                     // 先置空句柄，再回调（回调内若再次 spawnWave 会写入新句柄），最后取消自身
+                    String distReport = allocator.report();
+                    if (distReport != null) {
+                        gameManager.getPlugin().getLogger().info("Wave mob distribution: " + distReport);
+                    }
                     spawnTask = null;
                     if (onComplete != null) onComplete.run();
                     cancel();
@@ -318,6 +343,9 @@ public class WaveManager {
             return;
         }
 
+        // 均分分配器（第一期）：默认波（5+2×波数 只原版僵尸）同样均分。
+        final SpawnAllocator allocator = SpawnAllocator.beginWave(
+                gameManager.getMobSpawnPointsView().size(), count);
         spawnTask = new BukkitRunnable() {
             @Override
             public void run() {
@@ -330,12 +358,16 @@ public class WaveManager {
                 World world = gameManager.getGameWorld();
                 int batchCount = 0;
                 while (batchCount < SPAWN_BATCH_SIZE && spawned[0] < count) {
-                    Location loc = getRandomSpawnLocation();
+                    int pointIndex = allocator.next();
+                    Location loc = locateForPoint(pointIndex);
                     if (loc != null && world != null) {
                         Entity entity = world.spawnEntity(loc, EntityType.ZOMBIE);
                         if (entity instanceof Mob mob) {
                             prepareWaveMob(mob);
                         }
+                        allocator.recordDelivered(pointIndex);
+                    } else {
+                        allocator.refund(pointIndex);
                     }
                     spawned[0]++;
                     batchCount++;
@@ -343,6 +375,10 @@ public class WaveManager {
 
                 if (spawned[0] >= count) {
                     // 先置空句柄，再回调（回调内若再次 spawnWave 会写入新句柄），最后取消自身
+                    String distReport = allocator.report();
+                    if (distReport != null) {
+                        gameManager.getPlugin().getLogger().info("Wave mob distribution: " + distReport);
+                    }
                     spawnTask = null;
                     if (onComplete != null) onComplete.run();
                     cancel();
@@ -748,22 +784,35 @@ public class WaveManager {
         // 取只读视图（getMobSpawnPointsView 只包一层 unmodifiableList，不再整表拷贝）——
         // 一波 80 只怪不必拷 80 次小数组。取出的元素下面立刻 clone() 再偏移，
         // 不会改到 GameManager 内部的 Location 本体（视图的元素安全约束见该方法 Javadoc）。
+        // 均分改造（第一期）：这里仍是「随机选点」的 legacy 路径 —— 分配器接入后，
+        // 三条批次路径改走 getSpawnLocationForPoint(分配器给点)，本方法只剩
+        // 「mob-spawn-points 为空」的环形回退与 legacy 调用方。
         Location basePoint = fixedPoints.get(random.nextInt(fixedPoints.size())).clone();
+        return getSpawnLocationForPoint(basePoint);
+    }
 
-        // M-14：生成高度偏移（per-arena spawn-y-offset 优先、全局 spawning.spawn-y-offset 兜底）。
-        // fix4 G1b：yOffset 先叠加到基准点，之后它只影响安全扫描的起始高度（扫描会归位到地表）。
+    /**
+     * 在<b>指定</b>刷怪点周围取一个安全落点（第一期均分分配器的配套方法）。
+     *
+     * <p>方法体是 {@link #getRandomSpawnLocation()} 的「固定点」分支逐字搬移 —— 原方法在选出
+     * {@code basePoint} 之后做的事（yOffset → 随机环形偏移 → 安全扫描 → 本体回退）与
+     * 「基准点是随机选的还是分配器指定的」无关，拆出来让两条路径共用同一段安全化逻辑，
+     * 不给「均分后忘了走安全检测」留缝隙。原方法改为薄包装：选点后委托到这里。</p>
+     *
+     * @param base 固定刷怪点（调用方 clone 副本传入，本方法会就地修改它加 yOffset）
+     * @return 安全落点；彻底无安全点时 null（调用方记 refund）
+     */
+    private Location getSpawnLocationForPoint(Location base) {
+        int radiusMin = gameManager.getSpawnRadiusMin();
+        int radiusMax = gameManager.getSpawnRadiusMax();
+
         int yOffset = gameManager.getSpawnYOffset();
         if (yOffset != 0) {
-            basePoint.add(0, yOffset, 0);
+            base.add(0, yOffset, 0);
         }
 
-        // 以固定刷怪点为中心的随机水平偏移（距离语义不变：radius-max 配置了取 [min,max]，
-        // 否则退回无 IO 的历史扩散常量 spawnRadiusSpread，避免旧存档缺键时行为突变）。
-        // fix4 G1b：每个候选点都要过列扫描安全化——向下找实心非液体方块顶面；天空岛地图上
-        // 偏移出岛的候选会扫到虚空被丢弃，换下一个候选（每次重抽距离+角度）；全部失败再回退
-        // 「固定点本体的原地安全化」，仍有落脚点就刷，彻底无安全点才放弃本只。
         for (int attempt = 0; attempt < SPAWN_SAFE_RETRY_COUNT; attempt++) {
-            Location candidate = basePoint.clone();
+            Location candidate = base.clone();
             double distance = radiusMax > 0
                     ? randomRingDistance(radiusMin, radiusMax)
                     : random.nextDouble() * gameManager.getConfigManager().getActiveConfig().getSpawnRadiusSpread();
@@ -775,9 +824,7 @@ public class WaveManager {
             if (safe != null) return safe;
         }
 
-        // 偏移候选全部不安全（如半径过大、点群贴在岛边缘）：回退到固定点本体原地安全化。
-        // 这保证「怪至少刷在刷怪点附近的安全表面」，而不是直接放弃。
-        return SafeSpawnUtil.findSafeGround(basePoint);
+        return SafeSpawnUtil.findSafeGround(base);
     }
 
     /** 在 [min,max] 中取随机距离（min 夹到非负；max 夹到不小于 min），半径为 0 时返回 0。 */
@@ -785,6 +832,29 @@ public class WaveManager {
         double min = Math.max(0, radiusMin);
         double max = Math.max(min, radiusMax);
         return min + random.nextDouble() * (max - min);
+    }
+
+    /**
+     * 分配器给的点 → 安全落点。
+     *
+     * <p>三条批次路径共用的薄封装，处理三种情况喵：</p>
+     * <ul>
+     *   <li>{@code pointIndex < 0}（分配器无线程可分，即没有任何刷怪点）→ 走 legacy 的
+     *       环形回退路径（以核心为中心随机环），保持「两套点全清空时刷怪不归零」的既有行为；</li>
+     *   <li>点下标越界（批次之间点位视图被整体替换、点数变少）→ 同样走环形回退，
+     *       不让一只怪因为并发替换而丢失；</li>
+     *   <li>正常情况 → 取该点现值委托 {@link #getSpawnLocationForPoint}。</li>
+     * </ul>
+     *
+     * @return 安全落点；彻底无安全点时 null（调用方记 refund）
+     */
+    private Location locateForPoint(int pointIndex) {
+        List<Location> points = gameManager.getMobSpawnPointsView();
+        if (pointIndex < 0 || pointIndex >= points.size()) {
+            // 空视图时 getRandomSpawnLocation 内部已含环形回退与相关日志
+            return getRandomSpawnLocation();
+        }
+        return getSpawnLocationForPoint(points.get(pointIndex).clone());
     }
 
     public int onMobDeath(LivingEntity mob) {
