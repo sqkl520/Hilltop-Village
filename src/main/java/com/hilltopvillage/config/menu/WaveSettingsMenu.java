@@ -63,6 +63,15 @@ public class WaveSettingsMenu extends AbstractConfigMenu {
             List<String> lore = new ArrayList<>();
             lore.add(lang.getFor(admin, "config.menu.waves.total-mobs") + ChatColor.AQUA + wc.getTotalMobs());
             lore.add(ChatColor.DARK_GRAY + lang.getFor(admin, "config.menu.waves.total-cap-hint"));
+
+            // Add wave path info
+            if (wc.getTemplate() != null && !wc.getTemplate().isEmpty() && !"none".equalsIgnoreCase(wc.getTemplate())) {
+                lore.add(ChatColor.GRAY + "Path: template " + ChatColor.WHITE + wc.getTemplate());
+            } else if (wc.getTotalCount() > 0) {
+                lore.add(ChatColor.GRAY + "Path: exact counts");
+            } else {
+                lore.add(ChatColor.GRAY + "Path: weight-based (legacy)");
+            }
             lore.add("");
             for (Map.Entry<String, GameConfig.MobComposition> comp : wc.getCompositions().entrySet()) {
                 lore.add(ChatColor.GRAY + "  " + getMobDisplayName(comp.getKey()) + ": "
@@ -226,6 +235,37 @@ public class WaveSettingsMenu extends AbstractConfigMenu {
                     wc.getTotalMobs(), 1, 100, 2,
                     () -> wc.getTotalMobs(), v -> wc.setTotalMobs(Math.min(100, Math.max(1, v))),
                     lang.getFor(admin, "config.menu.waves.total-cap-hint"));
+
+            // ---- Template selector ----
+            List<String> templateLore = new ArrayList<>();
+            if (wc.getTemplate() != null && !wc.getTemplate().isEmpty() && !"none".equalsIgnoreCase(wc.getTemplate())) {
+                templateLore.add(lang.getFor(admin, "config.menu.waves.detail-template-current", wc.getTemplate()));
+            } else {
+                templateLore.add(lang.getFor(admin, "config.menu.waves.detail-template-none"));
+            }
+            templateLore.add("");
+            templateLore.add(lang.getFor(admin, "config.menu.waves.detail-template-available"));
+            // List available templates
+            Set<String> templateNames = cfg.getSquads().getTemplates().keySet();
+            if (templateNames.isEmpty()) {
+                templateLore.add(ChatColor.DARK_GRAY + "  (none)");
+            } else {
+                for (String tName : templateNames) {
+                    templateLore.add(ChatColor.GRAY + "  - " + ChatColor.WHITE + tName);
+                }
+            }
+            templateLore.add("");
+            templateLore.add(lang.getFor(admin, "config.menu.waves.detail-template-hint"));
+
+            setClickableItemWithData(11, Material.WRITABLE_BOOK,
+                    lang.getFor(admin, "config.menu.waves.detail-template"),
+                    templateLore,
+                    ct -> {
+                        // For now just show info - full template editor is Phase 3 or later
+                        admin.sendMessage(lang.getFor(admin, "config.menu.waves.detail-template-clicked",
+                                wc.getTemplate() != null && !wc.getTemplate().isEmpty() && !"none".equalsIgnoreCase(wc.getTemplate())
+                                        ? wc.getTemplate() : "(exact counts)"));
+                    });
 
             // ---- Added monster list (Row 4-6: 27-44) ----
             int slot = 27;

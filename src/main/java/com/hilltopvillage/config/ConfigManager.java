@@ -14,6 +14,7 @@ import org.bukkit.potion.PotionEffectType;
 import java.io.File;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.Locale;
 
 public class ConfigManager {
 
@@ -106,6 +107,13 @@ public class ConfigManager {
      * 本字段只是它的别名——新增顶层段时只有一处要改。</p>
      */
     private static final Set<String> KNOWN_TOP_LEVEL_KEYS = YamlFiles.GAME_SETTINGS_KNOWN_TOP_LEVEL_KEYS;
+
+    /**
+     * 波次配置允许的键集合（Phase 2：用于拼写错误汇总警告）。
+     */
+    private static final Set<String> WAVE_ALLOWED_KEYS = Set.of(
+            "total-mobs", "template", "total-mode", "total-variance", "compositions", "squads",
+            "min-share", "max-share");
 
     /**
      * M20：{@code villager-health} 的默认值与合法区间。
@@ -564,6 +572,18 @@ public class ConfigManager {
                 && Double.compare(activeConfig.getSpawnRadiusSpread(), baseline.getSpawnRadiusSpread()) == 0) {
             activeConfig.setSpawnRadiusSpread(disk.getDouble("spawning.spawn-radius-spread"));
         }
+        // Phase 2: spawning.mob-point-distribution (same pattern as spawn-radius-spread)
+        if (disk.isString("spawning.mob-point-distribution")
+                && Objects.equals(activeConfig.getMobPointDistribution(), baseline.getMobPointDistribution())) {
+            String distStr = disk.getString("spawning.mob-point-distribution");
+            try {
+                GameConfig.SpawnDistribution parsed = GameConfig.SpawnDistribution.valueOf(distStr.toUpperCase(Locale.ROOT));
+                activeConfig.setMobPointDistribution(parsed);
+            } catch (IllegalArgumentException e) {
+                plugin.getLogger().warning("Invalid spawning.mob-point-distribution value: " + distStr
+                        + " (expected EVEN or RANDOM); keeping in-memory value");
+            }
+        }
         if (hasNumber(disk, "shop.currency-drop-chance")
                 && Double.compare(activeConfig.getCurrencyDropChance(), baseline.getCurrencyDropChance()) == 0) {
             activeConfig.setCurrencyDropChance(disk.getDouble("shop.currency-drop-chance"));
@@ -692,6 +712,56 @@ public class ConfigManager {
             return 0;
         }
         return value;
+    }
+
+    /**
+     * 读一个波次相关的 double（chance、min-share、max-share、total-variance 等）。
+     *
+     * <p>与 {@link #readWaveInt} 同款契约：缺键、非数值、越界都显式化，汇总到 problems 集合。
+     * 钳制区间：
+     *   - chance / min-share / max-share → [0, 1]
+     *   - total-variance → [0, 1]
+     * 其它键如需不同区间请另写重载。</p>
+     */
+    private double readWaveDouble(ConfigurationSection section, String key, double fallback,
+                                   boolean reportMissing, String label, Set<String> problems) {
+        if (section == null || !section.contains(key)) {
+            if (reportMissing) {
+                problems.add(label + " (missing -> default " + fallback + ")");
+            }
+            return fallback;
+        }
+        Object raw = section.get(key);
+        if (!(raw instanceof Number number)) {
+            problems.add(label + " (" + raw + " is not a number -> default " + fallback + ")");
+            return fallback;
+        }
+        double value = number.doubleValue();
+        // 钳制区间由调用方决定，这里统一钳到 [0, 1]；若是 total-variance 也是 [0, 1]
+        if (value < 0.0 || value > 1.0) {
+            problems.add(label + " (" + value + " out of [0,1] -> clamped)");
+            value = Math.max(0.0, Math.min(1.0, value));
+        }
+        return value;
+    }
+
+    /**
+     * 读一个波次相关的字符串（template、total-mode 等）。
+     */
+    private String readWaveString(ConfigurationSection section, String key, String fallback,
+                                   boolean reportMissing, String label, Set<String> problems) {
+        if (section == null || !section.contains(key)) {
+            if (reportMissing) {
+                problems.add(label + " (missing -> default " + fallback + ")");
+            }
+            return fallback;
+        }
+        Object raw = section.get(key);
+        if (!(raw instanceof String str)) {
+            problems.add(label + " (" + raw + " is not a string -> default " + fallback + ")");
+            return fallback;
+        }
+        return str;
     }
 
     /**
@@ -1065,16 +1135,41 @@ public class ConfigManager {
         }
 
         settingsYaml.set("waves.default.total-mobs", activeConfig.getDefaultWave().getTotalMobs());
+        settingsYaml.set("waves.default.template", activeConfig.getDefaultWave().getTemplate());
+        settingsYaml.set("waves.default.total-mode", activeConfig.getDefaultWave().getTotalMode().name().toLowerCase(Locale.ROOT));
+        settingsYaml.set("waves.default.total-variance", activeConfig.getDefaultWave().getTotalVariance());
         for (Map.Entry<String, GameConfig.MobComposition> comp : activeConfig.getDefaultWave().getCompositions().entrySet()) {
             settingsYaml.set("waves.default.compositions." + comp.getKey() + ".count", comp.getValue().getCount());
             settingsYaml.set("waves.default.compositions." + comp.getKey() + ".weight", comp.getValue().getWeight());
+            settingsYaml.set("waves.default.compositions." + comp.getKey() + ".min-share", comp.getValue().getMinShare());
+            settingsYaml.set("waves.default.compositions." + comp.getKey() + ".max-share", comp.getValue().getMaxShare());
+        }
+        // Phase 2: squads templates
+        for (Map.Entry<String, GameConfig.SquadTemplate> squadEntry : activeConfig.getSquads().getTemplates().entrySet()) {
+            String squadPath = "squads.templates." + squadEntry.getKey() + ".";
+            for (Map.Entry<String, GameConfig.SquadOdds> mobEntry : squadEntry.getValue().getMobs().entrySet()) {
+                settingsYaml.set(squadPath + "mobs." + mobEntry.getKey() + ".chance", mobEntry.getValue().getChance());
+                settingsYaml.set(squadPath + "mobs." + mobEntry.getKey() + ".weight", mobEntry.getValue().getWeight());
+            }
         }
         for (Map.Entry<Integer, GameConfig.WaveConfig> entry : activeConfig.getWaves().entrySet()) {
             String wavePath = "waves." + entry.getKey() + ".";
             settingsYaml.set(wavePath + "total-mobs", entry.getValue().getTotalMobs());
+            settingsYaml.set(wavePath + "template", entry.getValue().getTemplate());
+            settingsYaml.set(wavePath + "total-mode", entry.getValue().getTotalMode().name().toLowerCase(Locale.ROOT));
+            settingsYaml.set(wavePath + "total-variance", entry.getValue().getTotalVariance());
             for (Map.Entry<String, GameConfig.MobComposition> comp : entry.getValue().getCompositions().entrySet()) {
                 settingsYaml.set(wavePath + "compositions." + comp.getKey() + ".count", comp.getValue().getCount());
                 settingsYaml.set(wavePath + "compositions." + comp.getKey() + ".weight", comp.getValue().getWeight());
+                settingsYaml.set(wavePath + "compositions." + comp.getKey() + ".min-share", comp.getValue().getMinShare());
+                settingsYaml.set(wavePath + "compositions." + comp.getKey() + ".max-share", comp.getValue().getMaxShare());
+            }
+            // Phase 2: squads for this wave
+            if (settingsYaml.isSet(wavePath + "squads")) {
+                // The squads subsection is kept as-is from the loaded YAML (we don't parse it in Phase 2)
+                // But we need to ensure it's preserved on save
+                // Actually, since we don't parse squads in Phase 2, we don't write it back here
+                // The wave's squads field is handled by the SquadBook which is saved separately above
             }
         }
 
@@ -1919,6 +2014,21 @@ public class ConfigManager {
             // （只想调未配置波次的上限），不能被「没有 compositions」连坐。
             int defaultTotalMobs = readWaveInt(defaultSection, "total-mobs", defaultWave.getTotalMobs(),
                     false, "default.total-mobs", numericProblems);
+            // Phase 2: default wave template
+            String defaultTemplate = readWaveString(defaultSection, "template", "none",
+                    false, "default.template", numericProblems);
+            // Phase 2: default wave total-mode
+            String defaultTotalModeStr = readWaveString(defaultSection, "total-mode", "ceiling",
+                    false, "default.total-mode", numericProblems);
+            GameConfig.TotalMode defaultTotalMode = GameConfig.TotalMode.CEILING;
+            try {
+                defaultTotalMode = GameConfig.TotalMode.valueOf(defaultTotalModeStr.toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                numericProblems.add("default.total-mode (" + defaultTotalModeStr + " is not ceiling|target -> default ceiling)");
+            }
+            // Phase 2: default wave total-variance
+            double defaultTotalVariance = readWaveDouble(defaultSection, "total-variance", 0.0,
+                    false, "default.total-variance", numericProblems);
             ConfigurationSection defaultComps = settingsYaml.getConfigurationSection("waves.default.compositions");
             if (defaultComps == null && settingsYaml.isSet("waves.default.compositions")) {
                 // `compositions: []` / `compositions: abc` 这类形态错：section==null 但 isSet==true。
@@ -1936,6 +2046,14 @@ public class ConfigManager {
                     GameConfig.MobComposition parsedComp = readComposition("default", defaultComps, mobKey,
                             unknownCompositionMobs, numericProblems);
                     if (parsedComp != null) {
+                        // Phase 2: min-share, max-share for default compositions
+                        ConfigurationSection mobValues = defaultComps.getConfigurationSection(mobKey);
+                        double minShare = readWaveDouble(mobValues, "min-share", 0.0,
+                                false, "default.compositions." + mobKey + ".min-share", numericProblems);
+                        double maxShare = readWaveDouble(mobValues, "max-share", 1.0,
+                                false, "default.compositions." + mobKey + ".max-share", numericProblems);
+                        parsedComp.setMinShare(minShare);
+                        parsedComp.setMaxShare(maxShare);
                         parsedDefaultComps.put(mobKey, parsedComp);
                     }
                 }
@@ -1950,6 +2068,9 @@ public class ConfigManager {
                 // 不存在「新配比 + 旧上限」的中间组合。这里绝不能写 getDefaultWave().setTotalMobs
                 // 之后再去 clear() 活 Map —— 那会把守卫 A/B 刚保住的内容抹掉。
                 activeConfig.setDefaultWave(new GameConfig.WaveConfig(defaultTotalMobs, alignedDefaultComps));
+                activeConfig.getDefaultWave().setTemplate(defaultTemplate);
+                activeConfig.getDefaultWave().setTotalMode(defaultTotalMode);
+                activeConfig.getDefaultWave().setTotalVariance(defaultTotalVariance);
             } else if (defaultTotalMobs != defaultWave.getTotalMobs()) {
                 // 配比保留（守卫 A/B），只有上限变了：单 int 原地赋值，无需换对象。
                 defaultWave.setTotalMobs(defaultTotalMobs);
@@ -1988,6 +2109,21 @@ public class ConfigManager {
                 int totalMobs = readWaveInt(waveValues, "total-mobs",
                         activeConfig.getDefaultWave().getTotalMobs(), true,
                         waveKey + ".total-mobs", numericProblems);
+                // Phase 2: template
+                String template = readWaveString(waveValues, "template", "none",
+                        false, waveKey + ".template", numericProblems);
+                // Phase 2: total-mode
+                String totalModeStr = readWaveString(waveValues, "total-mode", "ceiling",
+                        false, waveKey + ".total-mode", numericProblems);
+                GameConfig.TotalMode totalMode = GameConfig.TotalMode.CEILING;
+                try {
+                    totalMode = GameConfig.TotalMode.valueOf(totalModeStr.toUpperCase(Locale.ROOT));
+                } catch (IllegalArgumentException e) {
+                    numericProblems.add(waveKey + ".total-mode (" + totalModeStr + " is not ceiling|target -> default ceiling)");
+                }
+                // Phase 2: total-variance
+                double totalVariance = readWaveDouble(waveValues, "total-variance", 0.0,
+                        false, waveKey + ".total-variance", numericProblems);
                 Map<String, GameConfig.MobComposition> compositions = new LinkedHashMap<>();
                 // 路径拼接沿用原实现的写法（settingsYaml + 全路径），不改成 waveValues 上的相对路径：
                 // 全路径版本是现网已跑通的形状，换形状属于无收益的风险。
@@ -1997,18 +2133,32 @@ public class ConfigManager {
                         GameConfig.MobComposition parsed = readComposition(waveKey, comps, mobKey,
                                 unknownCompositionMobs, numericProblems);
                         if (parsed != null) {
+                            // Phase 2: min-share, max-share
+                            ConfigurationSection mobValues = comps.getConfigurationSection(mobKey);
+                            double minShare = readWaveDouble(mobValues, "min-share", 0.0,
+                                    false, waveKey + ".compositions." + mobKey + ".min-share", numericProblems);
+                            double maxShare = readWaveDouble(mobValues, "max-share", 1.0,
+                                    false, waveKey + ".compositions." + mobKey + ".max-share", numericProblems);
+                            parsed.setMinShare(minShare);
+                            parsed.setMaxShare(maxShare);
                             compositions.put(mobKey, parsed);
                         }
                     }
                 }
-                if (compositions.isEmpty()) {
+                // Phase 2: squads subsection (for phase 3; just suppress emptyCompositionWaves warning when present)
+                boolean hasSquads = settingsYaml.isSet("waves." + waveKey + ".squads");
+                if (compositions.isEmpty() && !hasSquads && template.equals("none")) {
                     // W2（终极红队）：磁盘上只有 total-mobs、没有 compositions（或全部条目被丢弃）时，
                     // getTotalCount() 与 getTotalWeight() 都是 0 ⇒ WaveManager:123 的 totalWeight <= 0
                     // 命中 spawnDefaultWave ⇒ 本波改刷 5+2×波数 只原版僵尸。玩法可见、磁盘上「看起来写了」、
                     // 而控制台原先零输出 —— 必须点名，否则管理员查不出原因。
                     emptyCompositionWaves.add(waveKey);
                 }
-                rebuiltWaves.put(waveNum, new GameConfig.WaveConfig(totalMobs, compositions));
+                GameConfig.WaveConfig waveConfig = new GameConfig.WaveConfig(totalMobs, compositions);
+                waveConfig.setTemplate(template);
+                waveConfig.setTotalMode(totalMode);
+                waveConfig.setTotalVariance(totalVariance);
+                rebuiltWaves.put(waveNum, waveConfig);
             }
             // 全部解析成功后才动活 Map（把中间态窗口压到两条相邻语句）。
             activeConfig.getWaves().clear();
@@ -2042,6 +2192,64 @@ public class ConfigManager {
                         + "neither a monsters-section key nor a spawnable vanilla entity type "
                         + "(typo? these entries will not spawn): "
                         + String.join(", ", unknownCompositionMobs));
+            }
+            // Phase 2: WAVE_ALLOWED_KEYS validation - check all wave subkeys against allowed set
+            Set<String> unknownWaveKeys = new LinkedHashSet<>();
+            for (String waveKey : waveSection.getKeys(false)) {
+                if ("default".equals(waveKey)) continue;
+                try {
+                    Integer.parseInt(waveKey.trim());
+                } catch (NumberFormatException ignored) {
+                    continue; // already reported in unknownWaves
+                }
+                ConfigurationSection waveSec = waveSection.getConfigurationSection(waveKey);
+                if (waveSec != null) {
+                    for (String subKey : waveSec.getKeys(false)) {
+                        if (!WAVE_ALLOWED_KEYS.contains(subKey)) {
+                            unknownWaveKeys.add("waves." + waveKey + "." + subKey);
+                        }
+                    }
+                    // Also check compositions subkeys
+                    ConfigurationSection compsSec = waveSec.getConfigurationSection("compositions");
+                    if (compsSec != null) {
+                        for (String mobKey : compsSec.getKeys(false)) {
+                            ConfigurationSection mobSec = compsSec.getConfigurationSection(mobKey);
+                            if (mobSec != null) {
+                                for (String mobSubKey : mobSec.getKeys(false)) {
+                                    if (!Set.of("count", "weight", "min-share", "max-share").contains(mobSubKey)) {
+                                        unknownWaveKeys.add("waves." + waveKey + ".compositions." + mobKey + "." + mobSubKey);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Also check waves.default
+            ConfigurationSection defaultSec = waveSection.getConfigurationSection("default");
+            if (defaultSec != null) {
+                for (String subKey : defaultSec.getKeys(false)) {
+                    if (!WAVE_ALLOWED_KEYS.contains(subKey)) {
+                        unknownWaveKeys.add("waves.default." + subKey);
+                    }
+                }
+                ConfigurationSection defaultCompsSec = defaultSec.getConfigurationSection("compositions");
+                if (defaultCompsSec != null) {
+                    for (String mobKey : defaultCompsSec.getKeys(false)) {
+                        ConfigurationSection mobSec = defaultCompsSec.getConfigurationSection(mobKey);
+                        if (mobSec != null) {
+                            for (String mobSubKey : mobSec.getKeys(false)) {
+                                if (!Set.of("count", "weight", "min-share", "max-share").contains(mobSubKey)) {
+                                    unknownWaveKeys.add("waves.default.compositions." + mobKey + "." + mobSubKey);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!unknownWaveKeys.isEmpty()) {
+                plugin.getLogger().warning("game-settings.yml has unrecognized wave keys "
+                        + "(typo? these keys will not take effect): " + String.join(", ", unknownWaveKeys));
             }
         }
 

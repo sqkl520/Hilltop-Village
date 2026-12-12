@@ -44,6 +44,8 @@ public class AdminDeployManager {
      * 对应 arenas.yml 的 {@code arenas.<id>.mob-spawn-points}）。
      */
     private final List<Location> savedMobSpawnPoints;
+    /** 每个怪物刷怪点的 zone 名称，与 savedMobSpawnPoints 索引对齐（Phase 2：每点独立配置） */
+    private final List<String> savedMobSpawnZones;
     /** 待保护的村民位置（全部阵亡 = 游戏失败） */
     private final List<Location> savedVillagerPositions;
     private Location savedCoreLocation;
@@ -72,6 +74,7 @@ public class AdminDeployManager {
         this.gameManager = gameManager;
         this.savedSpawnPoints = new ArrayList<>();
         this.savedMobSpawnPoints = new ArrayList<>();
+        this.savedMobSpawnZones = new ArrayList<>();
         this.savedVillagerPositions = new ArrayList<>();
         loadSpawnPoints();
     }
@@ -299,6 +302,10 @@ public class AdminDeployManager {
             double y = ((Number) yo).doubleValue();
             double z = ((Number) zo).doubleValue();
             savedMobSpawnPoints.add(new Location(world, x, y, z));
+            // Read zone from the map (Phase 2), default "default"
+            Object zoneObj = map.get("zone");
+            String zoneName = (zoneObj instanceof String zStr && !zStr.isBlank()) ? zStr : "default";
+            savedMobSpawnZones.add(zoneName);
         }
 
         // 读取该竞技场的村民位置
@@ -519,11 +526,19 @@ public class AdminDeployManager {
 
         // 怪物刷怪点（STORY-1.2：与 spawn-points 同级的新 schema 键）
         List<Map<String, Object>> mobList = new ArrayList<>();
-        for (Location loc : savedMobSpawnPoints) {
+        for (int i = 0; i < savedMobSpawnPoints.size(); i++) {
+            Location loc = savedMobSpawnPoints.get(i);
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("x", loc.getX());
             map.put("y", loc.getY());
             map.put("z", loc.getZ());
+            // Phase 2: write zone if not "default"
+            if (i < savedMobSpawnZones.size()) {
+                String zone = savedMobSpawnZones.get(i);
+                if (zone != null && !"default".equals(zone)) {
+                    map.put("zone", zone);
+                }
+            }
             mobList.add(map);
         }
         arenasConfig.set("arenas." + arenaId + ".mob-spawn-points", mobList);
@@ -786,6 +801,7 @@ public class AdminDeployManager {
             location.getBlockZ()
         );
         savedMobSpawnPoints.add(blockCenter);
+        savedMobSpawnZones.add("default");
         saveSpawnPoints();
     }
 
@@ -793,11 +809,15 @@ public class AdminDeployManager {
     public boolean removeMobSpawnPoint(int index) {
         if (index < 0 || index >= savedMobSpawnPoints.size()) return false;
         savedMobSpawnPoints.remove(index);
+        if (index < savedMobSpawnZones.size()) {
+            savedMobSpawnZones.remove(index);
+        }
         return saveSpawnPoints();
     }
 
     public void clearMobSpawnPoints() {
         savedMobSpawnPoints.clear();
+        savedMobSpawnZones.clear();
         saveSpawnPoints();
     }
 

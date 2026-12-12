@@ -1,6 +1,41 @@
 # Changelog
 
 
+## [1.1.0-SNAPSHOT-fix5] - 2026-12-12
+
+> 1.1.0 的第五个修复版。实现 Phase 2 小队波次生成系统（需求 2 概率化配比、需求 3 每点独立配置）。
+> 依据 `docs/01-reviews/per-point-wave-design.md` 设计文档与作者定稿（`per-point-wave-decisions.md`）。
+> 包含：ZonePlan 解析、概率门+轮盘选择、最大余数法预算分摊、坏点隔离与恢复、OP 5分钟冷却警告、每波汇总日志。
+
+### Added（Phase 2: 小队波次生成）
+
+- **ZonePlan 解析 (`resolveZonePlan`)**：实现设计文档 §2.6 的四级优先级：
+  1. `waveConfig.getSquads()` → 每区覆盖模板
+  2. `waveConfig.getTemplate()` → 单池模板（所有区共用）
+  3. 竞技场 `mob-spawn-zones` → 每区默认绑定
+  4. 空 → 回退 legacy 精确配比路径，逐字节行为不变
+- **预算分摊 (`splitBudget`)**：最大余数法（floor + 余数按小数部分降序、同分按区名字典序），保证各区预算之和恰等总预算
+- **概率化生成 (`rollTemplate`)**：
+  - `chance` = 本波该怪种参不参战（伯努利门）；全落空时强制保留最高权重怪种（避免区归零）
+  - `weight` = 参战后的轮盘份额；`budget[zone]` 只数**恰好**刷出，构成每波不同（需求 2）
+- **坏点处理 (D6/D7/D8)**：
+  - 同区换点重试 → 连续 3 次失败隔离该点、份额区内吸收
+  - 每点 5 分钟冷却警告（仅 OP）
+  - 波次开始探测被隔离点，恢复即记录日志
+- **一波一行汇总日志**：每区 `planned/delivered` 对照，运维一眼看出异常
+- **配置层**：`WaveConfig.squads` (zone→template)、`GameConfig.squads.templates`、`ArenaDefinition.mobSpawnPointZones` + `mobSpawnZones`
+- **GameManager 新增**：`getZoneBindings()`、`getMobSpawnPointZones()`、`broadcastRawToOps()`、`setSpawnPoints()`、`setMobSpawnPoints()`
+
+### Fixed
+
+- 修复 `AdminDeployManager` 找不到 `setSpawnPoints`/`setMobSpawnPoints` 的编译错误（因 GameManager 中该方法被误删）
+
+### Testing
+
+- 编译通过（BUILD SUCCESS）
+
+---
+
 ## [1.1.0-SNAPSHOT-fix4] - 2026-11-24
 
 > 1.1.0 的第四个修复版。两条现场缺陷（向导过期按钮、arenas.yml 重载死路），

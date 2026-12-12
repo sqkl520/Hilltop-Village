@@ -202,6 +202,48 @@ spawning:
   # 单个飞行抛投者整局最多执行多少轮空投（防止抛投者无限空投导致实体数指数膨胀卡服）
   # 每轮空投受 global-mob-cap 与 mob-cap-per-player 双重限制；0 或负数 = 禁用空投
   airdrop-max-per-dropper: 3
+  # 刷怪点分配策略：even = 均匀分布，random = 随机分布
+  mob-point-distribution: even
+
+# ============================================================
+#  小队模板库 (Squads) —— Phase 2：波次概率合成
+#  使用 /hilltop config → Wave Config → Template 编辑
+# ============================================================
+squads:
+  templates:
+    # 近战冲锋模板：侧重甲虫与猎手
+    melee-rush:
+      explode-beetle:
+        chance: 1.0
+        weight: 3
+      hook-claw-hunter:
+        chance: 0.8
+        weight: 2
+      flying-dropper:
+        chance: 0.3
+        weight: 1
+    # 远程压制模板：侧重猎手与抛投者
+    ranged-hold:
+      explode-beetle:
+        chance: 0.5
+        weight: 1
+      hook-claw-hunter:
+        chance: 1.0
+        weight: 3
+      flying-dropper:
+        chance: 0.8
+        weight: 2
+    # 空袭模板：侧重抛投者
+    air-wave:
+      explode-beetle:
+        chance: 0.3
+        weight: 1
+      hook-claw-hunter:
+        chance: 0.5
+        weight: 1
+      flying-dropper:
+        chance: 1.0
+        weight: 3
 
 # ============================================================
 #  特殊怪物属性 (Monsters)
@@ -272,10 +314,23 @@ monsters:
 #    - weight = 兼容权重：仅当本波所有 count 全 0/缺失时回退旧权重随机路径；正常路径忽略。
 #    - 另有两层全局裁剪：spawning.mob-cap-per-player（人均上限）与
 #      spawning.global-mob-cap（全局上限，含上一波残留）；三层取最小。
+#
+#  Phase 2 新增字段：
+#    - template: "none" = 不使用模板，否则引用 squads.templates 中的模板名（如 melee-rush）
+#    - total-mode: CEILING = 向上取整保底，TARGET = 目标数允许方差
+#    - total-variance: [0,1] 仅在 total-mode=TARGET 时生效，实际总数在 [total*(1-v), total*(1+v)] 区间随机
+#    - min-share: [0,1] 单怪类型最小占比，防止被完全挤掉
+#    - max-share: [0,1] 单怪类型最大占比，防止独占
+#    - squads: zone -> template name 覆盖（每区独立模板，如 ground/ridge/sky）
 # ============================================================
 waves:
   default:
     total-mobs: 10
+    template: "none"
+    total-mode: CEILING
+    total-variance: 0.0
+    min-share: 0.0
+    max-share: 1.0
     compositions:
       explode-beetle:
         count: 4
@@ -288,6 +343,11 @@ waves:
         weight: 1
   "1":
     total-mobs: 8
+    template: "melee-rush"
+    total-mode: CEILING
+    total-variance: 0.1
+    min-share: 0.1
+    max-share: 0.8
     compositions:
       explode-beetle:
         count: 6
@@ -297,6 +357,11 @@ waves:
         weight: 1
   "5":
     total-mobs: 14
+    template: "ranged-hold"
+    total-mode: TARGET
+    total-variance: 0.15
+    min-share: 0.15
+    max-share: 0.7
     compositions:
       explode-beetle:
         count: 5
@@ -309,6 +374,11 @@ waves:
         weight: 2
   "10":
     total-mobs: 20
+    template: "air-wave"
+    total-mode: TARGET
+    total-variance: 0.2
+    min-share: 0.2
+    max-share: 0.6
     compositions:
       explode-beetle:
         count: 8

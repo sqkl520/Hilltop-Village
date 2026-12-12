@@ -69,7 +69,25 @@ arenas:
     # 怪物刷怪点（STORY-1.2 新增）：与玩家出生点分离的第二套坐标，怪物只在这里刷新。
     # 留空即可，用 /hilltop setup 的步骤 3 或 /hilltop deploy addmobspawn 添加。
     # 旧存档没有这一项时，怪物回退到玩家出生点刷新（记 warning 提示补部署），开局不受影响。
+    # 每个刷怪点可指定 zone（ground/ridge/sky），用于 Phase 2 小队波次覆盖。
+    # 格式: { x: 100, y: 64, z: 100, zone: ground }
     mob-spawn-points: []
+
+    # 刷怪区域配置（Phase 2：小队波次覆盖）
+    # 每个区域可绑定一个小队模板与分享权重
+    # zone: 区域名（ground/ridge/sky 等）
+    # template: 小队模板名（引用 game-settings.yml squads.templates）
+    # share: 该区域在波次预算中的权重（默认 = 该区域点位数量）
+    mob-spawn-zones:
+      - zone: ground
+        template: melee-rush
+        share: 1
+      - zone: ridge
+        template: ranged-hold
+        share: 1
+      - zone: sky
+        template: air-wave
+        share: 1
 
     # 村民位置：留空即可，用 /hilltop setup 的步骤 5 添加
     villagers: []
@@ -119,8 +137,34 @@ arenas:
       z: 200.0
 
     spawn-points: []
-    mob-spawn-points: []
+    # 示例怪物刷怪点（带 zone 标签）
+    # 格式: { x: 200, y: 64, z: 200, zone: ground }
+    mob-spawn-points:
+      - x: 180.0
+        y: 64.0
+        z: 180.0
+        zone: ground
+      - x: 220.0
+        y: 64.0
+        z: 220.0
+        zone: ridge
+      - x: 200.0
+        y: 80.0
+        z: 200.0
+        zone: sky
     villagers: []
+
+    # 刷怪区域配置（Phase 2：小队波次覆盖）
+    mob-spawn-zones:
+      - zone: ground
+        template: melee-rush
+        share: 1
+      - zone: ridge
+        template: ranged-hold
+        share: 1
+      - zone: sky
+        template: air-wave
+        share: 1
 
     node-search-radius: 50
     # 小半径随机（1/3，min 须 > 0 才生效）：越界点会被安全落点检测丢弃，大半径请确认刷怪点周围是开阔安全地形
@@ -157,8 +201,33 @@ arenas:
       z: 300.0
 
     spawn-points: []
-    mob-spawn-points: []
+    # 示例怪物刷怪点（带 zone 标签）
+    mob-spawn-points:
+      - x: 280.0
+        y: 70.0
+        z: 280.0
+        zone: ground
+      - x: 320.0
+        y: 70.0
+        z: 320.0
+        zone: ridge
+      - x: 300.0
+        y: 85.0
+        z: 300.0
+        zone: sky
     villagers: []
+
+    # 刷怪区域配置（Phase 2：小队波次覆盖）
+    mob-spawn-zones:
+      - zone: ground
+        template: melee-rush
+        share: 1
+      - zone: ridge
+        template: ranged-hold
+        share: 1
+      - zone: sky
+        template: air-wave
+        share: 1
 
     node-search-radius: 60
     # 小半径随机（1/3，min 须 > 0 才生效）：越界点会被安全落点检测丢弃，大半径请确认刷怪点周围是开阔安全地形

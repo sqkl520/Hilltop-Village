@@ -446,6 +446,11 @@ public class SetupWizard implements Listener {
         // STORY-1.2：同一步内追加怪物刷怪点说明（两套点各需 ≥1，不新增向导步骤，总步数仍为 8）
         String mobMsg = lang.getFor(player, "setup.step3-mobspawns", "3", "8");
         player.sendMessage(LegacyComponentSerializer.legacySection().deserialize(mobMsg));
+        // 进度提示：显示已设置的玩家出生点与怪物刷怪点数量
+        int spawnCount = deploy(player).getSpawnPoints().size();
+        int mobCount = deploy(player).getMobSpawnPoints().size();
+        String progress = lang.getFor(player, "setup.step3.progress", String.valueOf(spawnCount), String.valueOf(mobCount));
+        player.sendMessage(LegacyComponentSerializer.legacySection().deserialize(progress));
         sendSpawnButtons(player);
     }
 
@@ -457,8 +462,8 @@ public class SetupWizard implements Listener {
      */
     private void sendSpawnButtons(Player player) {
         List<Button> buttons = new ArrayList<>();
-        buttons.add(new Button(lang.getFor(player, "setup.btn-add"), "/hilltop setup addspawn"));
-        buttons.add(new Button(lang.getFor(player, "setup.btn-add-mobspawn"), "/hilltop setup addmobspawn"));
+        buttons.add(new Button(lang.getFor(player, "setup.btn-add-player-spawn"), "/hilltop setup addspawn"));
+        buttons.add(new Button(lang.getFor(player, "setup.btn-add-mob-spawn"), "/hilltop setup addmobspawn"));
         // F-9：总览入口（内含两个子管理界面与唯一 [完成]）
         buttons.add(new Button(lang.getFor(player, "setup.btn-open-overview"), "/hilltop setup overview"));
         buttons.add(new Button(lang.getFor(player, "setup.btn-save-exit"), "/hilltop setup saveexit"));
@@ -543,7 +548,7 @@ public class SetupWizard implements Listener {
         inv.setItem(47, makeItem(Material.FIREWORK_STAR, lang.getFor(player, "setup.btn-show-particles"),
                 lang.getFor(player, "setup.btn-show-particles-lore"), "setup-show-particles"));
         // slot 49: add current location
-        inv.setItem(49, makeItem(Material.EMERALD_BLOCK, lang.getFor(player, "setup.btn-add"),
+        inv.setItem(49, makeItem(Material.EMERALD_BLOCK, lang.getFor(player, "setup.btn-add-player-spawn"),
                 lang.getFor(player, "setup.btn-add-lore"), "setup-add-spawn"));
         // slot 51: F-9 返回总览（[完成] 已统一收敛到总览 GUI，此处不再放第二个完成按钮）
         inv.setItem(51, makeItem(Material.RED_STAINED_GLASS_PANE,
@@ -649,7 +654,7 @@ public class SetupWizard implements Listener {
         // lore 用独立的 btn-add-mobspawn-lore（锐评 dd300e1 #3）：btn-add-lore 已改成
         // 玩家出生点专属文案（讲「玩家平均分配」），刷怪点 GUI 复用它会让管理员在
         // 刷怪点加号上读到玩家的说明
-        inv.setItem(49, makeItem(Material.EMERALD_BLOCK, lang.getFor(player, "setup.btn-add-mobspawn"),
+        inv.setItem(49, makeItem(Material.EMERALD_BLOCK, lang.getFor(player, "setup.btn-add-mob-spawn"),
                 lang.getFor(player, "setup.btn-add-mobspawn-lore"), "setup-add-mobspawn"));
         // slot 51: F-9 返回总览（[完成] 已统一收敛到总览 GUI，此处不再放第二个完成按钮）
         inv.setItem(51, makeItem(Material.RED_STAINED_GLASS_PANE,

@@ -714,5 +714,5 @@ public final class YamlFiles {
             "wave-interval-seconds", "wave-timeout-seconds", "defeat-countdown-seconds",
             "villager-health", "rejoin-timeout-seconds", "empty-arena-end-seconds", "map-restore", "scoreboard",
             "hammer", "fireball", "shop", "starter-kit", "nodes", "spawning",
-            "monsters", "waves");
+            "monsters", "waves", "squads");
 }

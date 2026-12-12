@@ -5,6 +5,7 @@ import com.hilltopvillage.admin.AdminDeployManager;
 import com.hilltopvillage.arena.ArenaDefinition;
 import com.hilltopvillage.arena.ArenaInstance;
 import com.hilltopvillage.arena.MultiArenaManager;
+import com.hilltopvillage.arena.ZoneBinding;
 import com.hilltopvillage.config.ConfigManager;
 import com.hilltopvillage.config.GameConfig;
 import com.hilltopvillage.mechanics.NodeSystem;
@@ -752,17 +753,16 @@ public class GameManager {
     }
 
     /**
-     * 向所有游戏内玩家发送 i18n 消息，每个玩家使用其各自的语言偏好。
+     * 向所有在线 OP 发送 i18n 消息（或纯文本）。
      *
      * @param key  messages.yml 中的消息键
      * @param args 占位符参数 {0}, {1}, ...
      */
-    public void broadcastI18n(String key, Object... args) {
+    public void broadcastToOps(String key, Object... args) {
         LanguageManager lm = plugin.getLanguageManager();
-        for (UUID playerId : players) {
-            Player player = Bukkit.getPlayer(playerId);
-            if (player != null && player.isOnline()) {
-                player.sendMessage(lm.getFor(player, key, args));
+        for (Player op : Bukkit.getOnlinePlayers()) {
+            if (op.isOp()) {
+                op.sendMessage(lm.getFor(op, key, args));
             }
         }
     }
@@ -904,6 +904,13 @@ public class GameManager {
     }
 
     /**
+     * 部署向导更新核心位置后刷新内存
+     */
+    public void setCoreLocation(Location location) {
+        this.coreLocation = location != null ? location.clone() : null;
+    }
+
+    /**
      * 部署导更新生成点后刷新内存列表
      */
     public void setSpawnPoints(List<Location> spawnPoints) {
@@ -918,9 +925,66 @@ public class GameManager {
     }
 
     /**
-     * 部署向导更新核心位置后刷新内存
+     * Returns the zone bindings for mob spawn points from the arena definition.
+     * Returns an unmodifiable map, or empty map if not available.
      */
-    public void setCoreLocation(Location location) {
-        this.coreLocation = location != null ? location.clone() : null;
+    public Map<String, ZoneBinding> getZoneBindings() {
+        ArenaInstance arena = liveArena();
+        if (arena != null && arena.getDefinition() != null) {
+            return arena.getDefinition().getMobSpawnZones();
+        }
+        return Collections.emptyMap();
+    }
+
+    /**
+     * Returns the zone names for each mob spawn point (aligned with getMobSpawnPointsView indices).
+     * Returns a list of zone names, or null/empty if no zones are configured.
+     */
+    public List<String> getMobSpawnPointZones() {
+        ArenaInstance arena = liveArena();
+        if (arena != null && arena.getDefinition() != null) {
+            return arena.getDefinition().getMobSpawnPointZones();
+        }
+        return Collections.emptyList();
+    }
+
+    /**
+     * Returns the zone names for each mob spawn point aligned with getMobSpawnPointsView().
+     * If isLegacyDualUseSpawns() is true (dual-use fallback), returns a list of "default"
+     * matching the player spawn points size.
+     */
+    public List<String> getMobSpawnZonesView() {
+        if (isLegacyDualUseSpawns()) {
+            // Dual-use fallback: return "default" for each player spawn point
+            return Collections.nCopies(arenaSpawnPoints.size(), "default");
+        }
+        return getMobSpawnPointZones();
+    }
+
+    /**
+     * 向所有在线 OP 发送原始文本消息。
+     */
+    public void broadcastRawToOps(String message) {
+        for (Player op : Bukkit.getOnlinePlayers()) {
+            if (op.isOp()) {
+                op.sendMessage(message);
+            }
+        }
+    }
+
+    /**
+     * 向所有游戏内玩家发送 i18n 消息，每个玩家使用其各自的语言偏好。
+     *
+     * @param key  messages.yml 中的消息键
+     * @param args 占位符参数 {0}, {1}, ...
+     */
+    public void broadcastI18n(String key, Object... args) {
+        LanguageManager lm = plugin.getLanguageManager();
+        for (UUID playerId : players) {
+            Player player = Bukkit.getPlayer(playerId);
+            if (player != null && player.isOnline()) {
+                player.sendMessage(lm.getFor(player, key, args));
+            }
+        }
     }
 }

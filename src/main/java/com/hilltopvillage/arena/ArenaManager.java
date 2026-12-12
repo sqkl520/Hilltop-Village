@@ -1,6 +1,9 @@
 package com.hilltopvillage.arena;
 
 import com.hilltopvillage.HilltopVillagePlugin;
+import com.hilltopvillage.arena.ArenaDefinition;
+import com.hilltopvillage.arena.ArenaRegistry;
+import com.hilltopvillage.arena.ZoneBinding;
 import com.hilltopvillage.util.YamlFileGate;
 import com.hilltopvillage.util.YamlFiles;
 import org.bukkit.Bukkit;
@@ -78,7 +81,7 @@ public final class ArenaManager {
      * 因此按同一条规则一并移出。</p>
      */
     private static final List<String> DEPLOYMENT_KEYS = List.of(
-            "core", "spawn-points", "mob-spawn-points", "villagers", "shop-npc",
+            "core", "spawn-points", "mob-spawn-points", "mob-spawn-zones", "villagers", "shop-npc",
             "game.min-players", "game.max-players", "game.victory-waves", "game.wave-interval-seconds");
 
     /**
@@ -588,6 +591,8 @@ public final class ArenaManager {
         // 怪物刷怪点（STORY-1.2 新增 schema）：与 spawn-points 同级。
         // 旧存档无此键 → 空列表（不抛异常）；开局时的兼容语义由 GameManager 决定（双用回退）
         List<Location> mobSpawns = new ArrayList<>();
+        List<String> mobSpawnPointZones = new ArrayList<>();
+        Map<String, ZoneBinding> mobSpawnZones = new LinkedHashMap<>();
         List<?> rawMobSpawns = section.getList("mob-spawn-points");
         if (rawMobSpawns != null) {
             for (int index = 0; index < rawMobSpawns.size(); index++) {
@@ -597,13 +602,39 @@ public final class ArenaManager {
                     continue;
                 }
                 mobSpawns.add(readLocationFromMap(map, worldName, id + ".mob-spawn-points." + index));
+                // Read zone from the map (Phase 2)
+                Object zoneObj = map.get("zone");
+                String zoneName = (zoneObj instanceof String z && !z.isBlank()) ? z : "default";
+                mobSpawnPointZones.add(zoneName);
             }
         }
+
+        // Read mob-spawn-zones section (Phase 2)
+        ConfigurationSection zonesSection = section.getConfigurationSection("mob-spawn-zones");
+        if (zonesSection != null) {
+            for (String zoneName : zonesSection.getKeys(false)) {
+                ConfigurationSection zoneSection = zonesSection.getConfigurationSection(zoneName);
+                if (zoneSection != null) {
+                    String template = zoneSection.getString("template");
+                    double share = zoneSection.getDouble("share", -1.0);
+                    if (template != null && !template.isBlank()) {
+                        mobSpawnZones.put(zoneName, new ZoneBinding(template, share));
+                    }
+                }
+            }
+        }
+
+        // Build MobSpawnPlan from mobSpawnPointZones and mobSpawnZones (Phase 2)
+        MobSpawnPlan mobSpawnPlan = new MobSpawnPlan(mobSpawnPointZones, mobSpawnZones);
+
         ConfigurationSection game = section.getConfigurationSection("game");
         ArenaDefinition.Builder builder = ArenaDefinition.builder(id, worldName, waitingLocation, core)
                 .displayName(section.getString("display-name"))
                 .enabled(section.getBoolean("enabled", true)).spawnPoints(spawns)
                 .mobSpawnPoints(mobSpawns)
+                .mobSpawnPointZones(mobSpawnPointZones)
+                .mobSpawnZones(mobSpawnZones)
+                .mobSpawnPlan(mobSpawnPlan)
                 // 商店 NPC 位置按竞技场隔离存储（与 core / spawn-points 同级）
                 .shopNpc(readOptionalLocation(
                         section.getConfigurationSection("shop-npc"), worldName, id + ".shop-npc"))

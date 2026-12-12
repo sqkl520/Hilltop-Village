@@ -11,6 +11,8 @@ import org.bukkit.command.TabCompleter;
 
 import com.hilltopvillage.HilltopVillagePlugin;
 import com.hilltopvillage.arena.ArenaInstance;
+import com.hilltopvillage.config.ConfigManager;
+import com.hilltopvillage.config.GameConfig;
 
 public class HilltopTabCompleter implements TabCompleter {
 
@@ -104,18 +106,34 @@ public class HilltopTabCompleter implements TabCompleter {
             return completions;
         }
 
-        // /hilltop wave <clear|skip>
+        // /hilltop wave <clear|skip|explain>
         if (args.length == 2 && args[0].equalsIgnoreCase("wave") && sender.hasPermission("hilltopvillage.admin")) {
             List<String> completions = new ArrayList<>();
             String input = args[1].toLowerCase(Locale.ROOT);
-            for (String sub : Arrays.asList("clear", "skip")) {
+            // Alphabetical order: clear, explain, skip
+            for (String sub : Arrays.asList("clear", "explain", "skip")) {
                 if (sub.startsWith(input)) completions.add(sub);
             }
             return completions;
         }
 
-        // /hilltop wave <clear|skip> <竞技场>
+        // /hilltop wave explain <waveNumber>
+        if (args.length == 3 && args[0].equalsIgnoreCase("wave") && args[1].equalsIgnoreCase("explain")
+                && sender.hasPermission("hilltopvillage.admin")) {
+            List<String> completions = new ArrayList<>();
+            String input = args[2].toLowerCase(Locale.ROOT);
+            ConfigManager cm = plugin.getConfigManager();
+            GameConfig cfg = cm.getActiveConfig();
+            for (Integer waveNum : cfg.getWaves().keySet()) {
+                String value = String.valueOf(waveNum);
+                if (value.startsWith(input)) completions.add(value);
+            }
+            return completions;
+        }
+
+        // /hilltop wave <clear|skip|explain> <竞技场>
         if (args.length == 3 && args[0].equalsIgnoreCase("wave")
+                && (args[1].equalsIgnoreCase("clear") || args[1].equalsIgnoreCase("skip") || args[1].equalsIgnoreCase("explain"))
                 && sender.hasPermission("hilltopvillage.admin")) {
             return arenaIds(args[2].toLowerCase(Locale.ROOT));
         }

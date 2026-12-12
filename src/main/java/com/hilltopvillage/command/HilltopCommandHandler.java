@@ -3,6 +3,7 @@ package com.hilltopvillage.command;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -28,7 +29,9 @@ import com.hilltopvillage.arena.ArenaDefinition;
 import com.hilltopvillage.arena.ArenaInstance;
 import com.hilltopvillage.arena.ArenaStatus;
 import com.hilltopvillage.arena.MultiArenaManager;
+import com.hilltopvillage.arena.ZoneBinding;
 import com.hilltopvillage.config.ConfigManager;
+import com.hilltopvillage.config.GameConfig;
 import com.hilltopvillage.config.menu.MainConfigMenu;
 import com.hilltopvillage.core.GameManager;
 import com.hilltopvillage.core.GameState;
@@ -1552,13 +1555,20 @@ public class HilltopCommandHandler {
         if (args.length < 2) {
             sender.sendMessage(lang.getFor(player, "usage-wave-clear"));
             sender.sendMessage(lang.getFor(player, "usage-wave-skip"));
+            sender.sendMessage(lang.getFor(player, "usage-wave-explain"));
             return;
         }
         String action = args[1].toLowerCase(Locale.ROOT);
         boolean skipIntermission = action.equals("skip");
-        if (!skipIntermission && !action.equals("clear")) {
+        if (!skipIntermission && !action.equals("clear") && !action.equals("explain")) {
             sender.sendMessage(lang.getFor(player, "usage-wave-clear"));
             sender.sendMessage(lang.getFor(player, "usage-wave-skip"));
+            sender.sendMessage(lang.getFor(player, "usage-wave-explain"));
+            return;
+        }
+
+        if (action.equals("explain")) {
+            handleWaveExplain(sender, args, player);
             return;
         }
 
@@ -1591,6 +1601,207 @@ public class HilltopCommandHandler {
             case NOT_ENOUGH_PLAYERS -> sender.sendMessage(lang.getFor(player, "wave-skip-not-enough-players"));
             case NOT_RUNNING -> sender.sendMessage(lang.getFor(player, "wave-not-running"));
         }
+    }
+
+    /**
+     * /hilltop wave explain <waveNumber> [arena]
+     * Explains how a wave will be spawned based on the current configuration.
+     * Shows the path (exact counts / template / zone overrides) and per-zone details.
+     */
+    private void handleWaveExplain(CommandSender sender, String[] args, Player player) {
+        if (args.length < 3) {
+            sender.sendMessage(lang.getFor(player, "usage-wave-explain"));
+            return;
+        }
+
+        int waveNumber;
+        try {
+            waveNumber = Integer.parseInt(args[2]);
+        } catch (NumberFormatException e) {
+            sender.sendMessage(lang.getFor(player, "wave.explain-invalid-number", args[2]));
+            return;
+        }
+
+        String waveArenaId = args.length >= 4 ? args[3] : null;
+        ArenaInstance waveArena = arenaManager.resolveArena(waveArenaId, player);
+        if (waveArena == null) {
+            sendArenaResolveFailure(sender, player, waveArenaId);
+            return;
+        }
+
+        GameManager waveGm = waveArena.getGameManager();
+        GameConfig cfg = waveGm.getConfigManager().getActiveConfig();
+        GameConfig.WaveConfig waveConfig = cfg.getWaveConfig(waveNumber);
+
+        // Determine the wave path
+        String pathDesc;
+        if (waveConfig.getTemplate() != null && !waveConfig.getTemplate().isEmpty() && !"none".equalsIgnoreCase(waveConfig.getTemplate())) {
+            pathDesc = "template " + waveConfig.getTemplate();
+        } else if (waveConfig.getTotalCount() > 0) {
+            pathDesc = "exact counts";
+        } else if (waveConfig.getSquads() != null && !waveConfig.getSquads().isEmpty()) {
+            pathDesc = "zone overrides";
+        } else {
+            pathDesc = "weight-based (legacy)";
+        }
+
+        sender.sendMessage(lang.getFor(player, "wave.explain.header", String.valueOf(waveNumber), pathDesc));
+
+        // If using zone overrides, show per-zone details
+        if (waveConfig.getSquads() != null && !waveConfig.getSquads().isEmpty()) {
+            List<Location> points = waveGm.getMobSpawnPointsView();
+            Map<String, ZoneBinding> zoneBindings = waveGm.getZoneBindings();
+            GameConfig.SquadBook squads = cfg.getSquads();
+
+            // Group points by zone
+            Map<String, List<Integer>> zonePoints = new LinkedHashMap<>();
+            for (int i = 0; i < points.size(); i++) {
+                String zone = getZoneForPoint(waveGm, i, zoneBindings);
+                zonePoints.computeIfAbsent(zone, k -> new ArrayList<>()).add(i);
+            }
+
+            for (String zone : zonePoints.keySet()) {
+                String templateName = waveConfig.getSquads().get(zone);
+                if (templateName == null || templateName.isEmpty()) {
+                    // Fall back to zoneBindings
+                    ZoneBinding binding = zoneBindings.get(zone);
+                    if (binding != null && binding.getTemplate() != null && !binding.getTemplate().isEmpty()
+                            && !"none".equalsIgnoreCase(binding.getTemplate())) {
+                        templateName = binding.getTemplate();
+                    }
+                }
+                if (templateName == null || templateName.isEmpty() || "none".equalsIgnoreCase(templateName)) {
+                    continue;
+                }
+                GameConfig.SquadTemplate template = squads.getTemplates().get(templateName);
+                if (template == null) {
+                    sender.sendMessage(lang.getFor(player, "wave.explain.zone", zone, "0", "missing template", "0%", "(template not found)"));
+                    continue;
+                }
+                int pointCount = zonePoints.get(zone).size();
+                double share = getZoneShare(zone, pointCount, zoneBindings);
+                int budget = calculateZoneBudget(waveConfig, pointCount, share, zonePoints, zoneBindings);
+
+                // Build expected mob list
+                StringBuilder expected = new StringBuilder();
+                if (template != null && !template.getMobs().isEmpty()) {
+                    boolean first = true;
+                    for (Map.Entry<String, GameConfig.SquadOdds> entry : template.getMobs().entrySet()) {
+                        if (!first) expected.append(", ");
+                        first = false;
+                        expected.append(entry.getKey()).append(":").append(entry.getValue().getWeight());
+                    }
+                }
+                sender.sendMessage(lang.getFor(player, "wave.explain.zone", zone, String.valueOf(budget), templateName,
+                        String.format("%.1f", share * 100), expected.toString()));
+            }
+        } else if (waveConfig.getTotalCount() > 0) {
+            // Exact counts path
+            int playerCount = waveGm.getPlayers().size();
+            int maxTotal = waveConfig.getTotalMobs() * playerCount;
+            maxTotal = Math.min(maxTotal, cfg.getMobCapPerPlayer() * playerCount);
+            maxTotal = Math.min(maxTotal, cfg.getGlobalMobCap() - waveGm.getWaveManager().getRemainingMobCount());
+
+            // Show per-zone if we have zone info
+            List<Location> points = waveGm.getMobSpawnPointsView();
+            Map<String, ZoneBinding> zoneBindings = waveGm.getZoneBindings();
+            Map<String, List<Integer>> zonePoints = new LinkedHashMap<>();
+            for (int i = 0; i < points.size(); i++) {
+                String zone = getZoneForPoint(waveGm, i, zoneBindings);
+                zonePoints.computeIfAbsent(zone, k -> new ArrayList<>()).add(i);
+            }
+
+            for (String zone : zonePoints.keySet()) {
+                int pointCount = zonePoints.get(zone).size();
+                double share = getZoneShare(zone, pointCount, zoneBindings);
+                int budget = calculateZoneBudget(waveConfig, pointCount, share, zonePoints, zoneBindings);
+
+                StringBuilder expected = new StringBuilder();
+                boolean first = true;
+                for (Map.Entry<String, GameConfig.MobComposition> entry : waveConfig.getCompositions().entrySet()) {
+                    int count = entry.getValue().getCount() * playerCount;
+                    if (count <= 0) continue;
+                    if (!first) expected.append(", ");
+                    first = false;
+                    expected.append(entry.getKey()).append(":").append(count);
+                }
+                sender.sendMessage(lang.getFor(player, "wave.explain.zone", zone, String.valueOf(budget), "exact", String.format("%.1f", share * 100), expected.toString()));
+            }
+        } else if (waveConfig.getTemplate() != null && !waveConfig.getTemplate().isEmpty() && !"none".equalsIgnoreCase(waveConfig.getTemplate())) {
+            // Single template for all zones
+            GameConfig.SquadTemplate template = cfg.getSquads().getTemplates().get(waveConfig.getTemplate());
+            if (template != null) {
+                List<Location> points = waveGm.getMobSpawnPointsView();
+                Map<String, ZoneBinding> zoneBindings = waveGm.getZoneBindings();
+                Map<String, List<Integer>> zonePoints = new LinkedHashMap<>();
+                for (int i = 0; i < points.size(); i++) {
+                    String zone = getZoneForPoint(waveGm, i, zoneBindings);
+                    zonePoints.computeIfAbsent(zone, k -> new ArrayList<>()).add(i);
+                }
+
+                for (String zone : zonePoints.keySet()) {
+                    int pointCount = zonePoints.get(zone).size();
+                    double share = getZoneShare(zone, pointCount, zoneBindings);
+                    int budget = calculateZoneBudget(waveConfig, pointCount, share, zonePoints, zoneBindings);
+
+                    StringBuilder expected = new StringBuilder();
+                    boolean first = true;
+                    for (Map.Entry<String, GameConfig.SquadOdds> entry : template.getMobs().entrySet()) {
+                        if (!first) expected.append(", ");
+                        first = false;
+                        expected.append(entry.getKey()).append(":").append(entry.getValue().getWeight());
+                    }
+                    sender.sendMessage(lang.getFor(player, "wave.explain.zone", zone, String.valueOf(budget), waveConfig.getTemplate(), String.format("%.1f", share * 100), expected.toString()));
+                }
+            }
+        } else {
+            // Legacy weight-based
+            sender.sendMessage(lang.getFor(player, "wave.explain.zone", "default", String.valueOf(waveConfig.getTotalMobs()), "weight", "100.0%", "(weight-based)"));
+        }
+    }
+
+    /**
+     * Gets the zone name for a point index using GameManager's zone mapping.
+     */
+    private String getZoneForPoint(GameManager gm, int pointIndex, Map<String, ZoneBinding> zoneBindings) {
+        List<String> zones = gm.getMobSpawnPointZones();
+        if (zones != null && pointIndex < zones.size() && zones.get(pointIndex) != null) {
+            return zones.get(pointIndex);
+        }
+        return "default";
+    }
+
+    /**
+     * Gets the share for a zone.
+     */
+    private double getZoneShare(String zone, int pointCount, Map<String, ZoneBinding> zoneBindings) {
+        ZoneBinding binding = zoneBindings.get(zone);
+        if (binding != null && binding.getShare() >= 0) {
+            return binding.getShare();
+        }
+        binding = zoneBindings.get("default");
+        if (binding != null && binding.getShare() >= 0) {
+            return binding.getShare();
+        }
+        return pointCount; // Default to point count
+    }
+
+    /**
+     * Calculates the budget for a zone.
+     */
+    private int calculateZoneBudget(GameConfig.WaveConfig waveConfig, int pointCount, double share,
+                                    Map<String, List<Integer>> zonePoints, Map<String, ZoneBinding> zoneBindings) {
+        int maxTotal = waveConfig.getTotalMobs();
+        if (waveConfig.getTotalCount() > 0) {
+            GameManager gm = null; // Not accessible here, use point count as fallback
+            maxTotal = waveConfig.getTotalMobs() * pointCount;
+        }
+        double totalShare = 0;
+        for (List<Integer> pts : zonePoints.values()) {
+            totalShare += getZoneShare(pts.isEmpty() ? "default" : pts.get(0).toString(), pts.size(), zoneBindings);
+        }
+        if (totalShare <= 0) return maxTotal / Math.max(1, zonePoints.size());
+        return (int) Math.round((double) maxTotal * share / totalShare);
     }
 
     /**

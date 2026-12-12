@@ -5,6 +5,8 @@ import org.bukkit.Location;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Objects;
 
 /**
@@ -30,6 +32,12 @@ public final class ArenaDefinition {
     private final List<Location> spawnPoints;
     /** 怪物刷怪点（STORY-1.2：与玩家出生点 {@link #spawnPoints} 分离的第二套坐标） */
     private final List<Location> mobSpawnPoints;
+    /** 怪物刷怪点的 zone 分配（Phase 2：每点独立配置），索引与 mobSpawnPoints 对齐 */
+    private final List<String> mobSpawnPointZones;
+    /** 怪物刷怪点的 zone 绑定（Phase 2：每点独立配置） */
+    private final Map<String, ZoneBinding> mobSpawnZones;
+    /** Phase 2: 整合的怪物刷怪计划（zoneByPoint + zoneBindings） */
+    private final MobSpawnPlan mobSpawnPlan;
     private final int nodeSearchRadius;
     private final int spawnRadiusMin;
     private final int spawnRadiusMax;
@@ -46,7 +54,7 @@ public final class ArenaDefinition {
                            Location waitingLocation, Location core, List<Location> spawnPoints,
                            int nodeSearchRadius, int spawnRadiusMin, int spawnRadiusMax, int spawnYOffset) {
         this(id, displayName, enabled, worldName, waitingLocation, core, spawnPoints, nodeSearchRadius,
-                spawnRadiusMin, spawnRadiusMax, spawnYOffset, 2, 6, 20, 30);
+                spawnRadiusMin, spawnRadiusMax, spawnYOffset, 2, 6, 20, 30, null);
     }
 
     /**
@@ -72,6 +80,7 @@ public final class ArenaDefinition {
                            int minPlayers, int maxPlayers, int victoryWaves,
                            int waveIntervalSeconds, Location shopNpc) {
         this(id, displayName, enabled, worldName, waitingLocation, core, spawnPoints, List.of(),
+                Collections.emptyList(), Collections.emptyMap(), null,
                 nodeSearchRadius, spawnRadiusMin, spawnRadiusMax, spawnYOffset,
                 minPlayers, maxPlayers, victoryWaves, waveIntervalSeconds, shopNpc);
     }
@@ -84,6 +93,29 @@ public final class ArenaDefinition {
     public ArenaDefinition(String id, String displayName, boolean enabled, String worldName,
                            Location waitingLocation, Location core, List<Location> spawnPoints,
                            List<Location> mobSpawnPoints,
+                           int nodeSearchRadius, int spawnRadiusMin, int spawnRadiusMax, int spawnYOffset,
+                           int minPlayers, int maxPlayers, int victoryWaves,
+                           int waveIntervalSeconds, Location shopNpc) {
+        this(id, displayName, enabled, worldName, waitingLocation, core, spawnPoints, mobSpawnPoints,
+                Collections.emptyList(), Collections.emptyMap(), null,
+                nodeSearchRadius, spawnRadiusMin, spawnRadiusMax, spawnYOffset,
+                minPlayers, maxPlayers, victoryWaves, waveIntervalSeconds, shopNpc);
+    }
+
+    /**
+     * @param core                 竞技场核心位置；<b>null 表示尚未部署</b>（读取方必须容忍 null）
+     * @param shopNpc              本竞技场的商店 NPC 位置；null 表示未配置
+     * @param mobSpawnPoints       怪物刷怪点；null/空 视为未部署（旧存档缺该键时自动兼容）
+     * @param mobSpawnPointZones   怪物刷怪点的 zone 列表，与 mobSpawnPoints 索引对齐
+     * @param mobSpawnZones        怪物刷怪点的 zone 绑定（Phase 2：每点独立配置）
+     * @param mobSpawnPlan         Phase 2: 整合的怪物刷怪计划（zoneByPoint + zoneBindings）
+     */
+    public ArenaDefinition(String id, String displayName, boolean enabled, String worldName,
+                           Location waitingLocation, Location core, List<Location> spawnPoints,
+                           List<Location> mobSpawnPoints,
+                           List<String> mobSpawnPointZones,
+                           Map<String, ZoneBinding> mobSpawnZones,
+                           MobSpawnPlan mobSpawnPlan,
                            int nodeSearchRadius, int spawnRadiusMin, int spawnRadiusMax, int spawnYOffset,
                            int minPlayers, int maxPlayers, int victoryWaves,
                            int waveIntervalSeconds, Location shopNpc) {
@@ -116,6 +148,11 @@ public final class ArenaDefinition {
             }
         }
         this.mobSpawnPoints = Collections.unmodifiableList(mobCopies);
+        this.mobSpawnZones = mobSpawnZones != null ? Collections.unmodifiableMap(new LinkedHashMap<>(mobSpawnZones))
+                : Collections.emptyMap();
+        this.mobSpawnPointZones = mobSpawnPointZones != null ? Collections.unmodifiableList(new ArrayList<>(mobSpawnPointZones))
+                : Collections.emptyList();
+        this.mobSpawnPlan = mobSpawnPlan;
         this.nodeSearchRadius = nodeSearchRadius;
         this.spawnRadiusMin = spawnRadiusMin;
         this.spawnRadiusMax = spawnRadiusMax;
@@ -157,6 +194,28 @@ public final class ArenaDefinition {
         return Collections.unmodifiableList(copies);
     }
 
+    /**
+     * Returns the zone names for each mob spawn point (aligned with getMobSpawnPoints indices).
+     */
+    public List<String> getMobSpawnPointZones() {
+        return mobSpawnPointZones;
+    }
+
+    /**
+     * Returns the zone bindings for mob spawn points (Phase 2).
+     * Returns an unmodifiable map of zone name -> ZoneBinding.
+     */
+    public Map<String, ZoneBinding> getMobSpawnZones() {
+        return mobSpawnZones;
+    }
+
+    /**
+     * Returns the MobSpawnPlan (Phase 2: zoneByPoint + zoneBindings).
+     */
+    public MobSpawnPlan getMobSpawnPlan() {
+        return mobSpawnPlan;
+    }
+
     public int getNodeSearchRadius() { return nodeSearchRadius; }
     public int getSpawnRadiusMin() { return spawnRadiusMin; }
     public int getSpawnRadiusMax() { return spawnRadiusMax; }
@@ -183,13 +242,9 @@ public final class ArenaDefinition {
     public ArenaDefinition withGameParams(int minPlayers, int maxPlayers,
                                           int victoryWaves, int waveIntervalSeconds) {
         return new ArenaDefinition(id, displayName, enabled, worldName, waitingLocation, core, spawnPoints,
-                mobSpawnPoints,
+                mobSpawnPoints, mobSpawnPointZones, mobSpawnZones, mobSpawnPlan,
                 nodeSearchRadius, spawnRadiusMin, spawnRadiusMax, spawnYOffset,
                 minPlayers, maxPlayers, victoryWaves, waveIntervalSeconds, shopNpc);
-    }
-
-    public static Builder builder(String id, String worldName, Location core) {
-        return new Builder(id, worldName, core);
     }
 
     /**
@@ -208,9 +263,13 @@ public final class ArenaDefinition {
      */
     public ArenaDefinition withWaitingLocation(Location waitingLocation) {
         return new ArenaDefinition(id, displayName, enabled, worldName, waitingLocation, core, spawnPoints,
-                mobSpawnPoints,
+                mobSpawnPoints, mobSpawnPointZones, mobSpawnZones, mobSpawnPlan,
                 nodeSearchRadius, spawnRadiusMin, spawnRadiusMax, spawnYOffset,
                 minPlayers, maxPlayers, victoryWaves, waveIntervalSeconds, shopNpc);
+    }
+
+    public static Builder builder(String id, String worldName, Location core) {
+        return new Builder(id, worldName, core);
     }
 
     public static Builder builder(String id, String worldName, Location waitingLocation, Location core) {
@@ -232,6 +291,9 @@ public final class ArenaDefinition {
         private boolean enabled = true;
         private List<Location> spawnPoints = List.of();
         private List<Location> mobSpawnPoints = List.of();
+        private List<String> mobSpawnPointZones = List.of();
+        private Map<String, ZoneBinding> mobSpawnZones = new LinkedHashMap<>();
+        private MobSpawnPlan mobSpawnPlan;
         private int nodeSearchRadius;
         private int spawnRadiusMin;
         private int spawnRadiusMax;
@@ -260,6 +322,12 @@ public final class ArenaDefinition {
         public Builder spawnPoints(List<Location> value) { spawnPoints = value; return this; }
         /** 怪物刷怪点（对应 arenas.yml 的 {@code arenas.<id>.mob-spawn-points}） */
         public Builder mobSpawnPoints(List<Location> value) { mobSpawnPoints = value; return this; }
+        /** 怪物刷怪点的 zone 列表（Phase 2：每点独立配置） */
+        public Builder mobSpawnPointZones(List<String> value) { mobSpawnPointZones = value; return this; }
+        /** 怪物刷怪点的 zone 绑定（Phase 2：每点独立配置） */
+        public Builder mobSpawnZones(Map<String, ZoneBinding> value) { mobSpawnZones = value; return this; }
+        /** Phase 2: 整合的怪物刷怪计划（zoneByPoint + zoneBindings） */
+        public Builder mobSpawnPlan(MobSpawnPlan value) { mobSpawnPlan = value; return this; }
         /** 商店 NPC 位置（null = 本竞技场未配置，对应 arenas.yml 的 {@code arenas.<id>.shop-npc}） */
         public Builder shopNpc(Location value) { shopNpc = value; return this; }
         public Builder nodeSearchRadius(int value) { nodeSearchRadius = value; return this; }
@@ -273,7 +341,7 @@ public final class ArenaDefinition {
 
         public ArenaDefinition build() {
             return new ArenaDefinition(id, displayName, enabled, worldName, waitingLocation, core, spawnPoints,
-                    mobSpawnPoints,
+                    mobSpawnPoints, mobSpawnPointZones, mobSpawnZones, mobSpawnPlan,
                     nodeSearchRadius, spawnRadiusMin, spawnRadiusMax, spawnYOffset,
                     minPlayers, maxPlayers, victoryWaves, waveIntervalSeconds, shopNpc);
         }

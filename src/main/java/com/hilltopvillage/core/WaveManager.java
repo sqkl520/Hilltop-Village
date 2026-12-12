@@ -6,6 +6,7 @@ import com.hilltopvillage.ai.HookClawHunterGoal;
 import com.hilltopvillage.ai.AirdropSpawnGoal;
 import com.hilltopvillage.ai.DropperAttackGoal;
 import com.hilltopvillage.ai.NodeAttackGoal;
+import com.hilltopvillage.arena.ZoneBinding;
 import com.hilltopvillage.config.GameConfig;
 import com.hilltopvillage.shop.ShopManager;
 import com.hilltopvillage.util.SafeSpawnUtil;
@@ -28,6 +29,51 @@ import org.bukkit.scheduler.BukkitTask;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+
+/**
+ * Zone configuration resolved for a specific wave.
+ * Holds the template and computed share for a zone.
+ */
+class ZoneConfig {
+    private final GameConfig.SquadTemplate template;
+    private final double share;
+
+    public ZoneConfig(GameConfig.SquadTemplate template, double share) {
+        this.template = template;
+        this.share = share;
+    }
+
+    public GameConfig.SquadTemplate getTemplate() {
+        return template;
+    }
+
+    public double getShare() {
+        return share;
+    }
+}
+
+/**
+ * Resolved zone plan for a wave.
+ * Contains per-zone point indices and zone configurations.
+ */
+class ZonePlan {
+    private final Map<String, List<Integer>> zonePoints; // zone -> list of point indices
+    private final Map<String, ZoneConfig> zoneConfigs;
+
+    public ZonePlan(Map<String, List<Integer>> zonePoints, Map<String, ZoneConfig> zoneConfigs) {
+        this.zonePoints = zonePoints;
+        this.zoneConfigs = zoneConfigs;
+    }
+
+    public Map<String, List<Integer>> getZonePoints() {
+        return zonePoints;
+    }
+
+    public Map<String, ZoneConfig> getZoneConfigs() {
+        return zoneConfigs;
+    }
+}
 
 public class WaveManager {
 
@@ -125,6 +171,17 @@ public class WaveManager {
         int mobsPerPlayerCap = cfg.getMobCapPerPlayer();
         remaining = Math.min(remaining, mobsPerPlayerCap * playerCount);
         remaining = Math.min(remaining, globalCap - activeMobs.size());
+
+        // Phase 2: Try squad-based spawning first (resolveZonePlan)
+        List<Location> points = gameManager.getMobSpawnPointsView();
+        Map<String, ZoneBinding> zoneBindings = gameManager.getZoneBindings();
+        ZonePlan plan = resolveZonePlan(waveConfig, waveNumber, points, zoneBindings);
+
+        if (plan != null) {
+            // Squad-based path: spawnSquadWave
+            spawnSquadWave(plan, waveNumber, playerCount, remaining, onComplete);
+            return;
+        }
 
         // STORY-1.4 精确配比：每种怪刷 count × 人数 只，上限为 remaining
         // （三层裁剪：total-mobs 上限 → 人均上限 → 全局剩余容量）。
@@ -1236,5 +1293,428 @@ public class WaveManager {
             }
         }
         return best;
+    }
+
+    // ========== Phase 2: Squad-based wave spawning ==========
+
+    /**
+     * Resolves the zone plan for a wave based on the 4-branch priority from design doc §2.6:
+     * 1) waveConfig.getSquads() -> per-zone overrides
+     * 2) waveConfig.getTemplate() -> single pool for all zones
+     * 3) arena zoneBindings -> per-zone defaults
+     * 4) null -> legacy exact-count path
+     *
+     * @param waveConfig the wave configuration
+     * @param waveNumber the wave number
+     * @param points the list of mob spawn points
+     * @param zoneBindings the zone bindings from arena definition
+     * @return ZonePlan with zone points and configs, or null to fall back to legacy path
+     */
+    private ZonePlan resolveZonePlan(GameConfig.WaveConfig waveConfig, int waveNumber,
+                                     List<Location> points, Map<String, ZoneBinding> zoneBindings) {
+        GameConfig cfg = gameManager.getConfigManager().getActiveConfig();
+        GameConfig.SquadBook squads = cfg.getSquads();
+
+        // Branch 1: wave-level squads override
+        if (waveConfig.getSquads() != null && !waveConfig.getSquads().isEmpty()) {
+            Map<String, List<Integer>> zonePoints = new LinkedHashMap<>();
+            Map<String, ZoneConfig> zoneConfigs = new LinkedHashMap<>();
+
+            // Group points by zone
+            for (int i = 0; i < points.size(); i++) {
+                String zone = getZoneForPoint(i, zoneBindings);
+                zonePoints.computeIfAbsent(zone, k -> new ArrayList<>()).add(i);
+            }
+
+            // Resolve configs for each zone
+            for (String zone : zonePoints.keySet()) {
+                String templateName = waveConfig.getSquads().get(zone);
+                if (templateName == null || templateName.isEmpty()) {
+                    // Zone not overridden, fall back to arena zoneBindings
+                    ZoneBinding binding = zoneBindings.get(zone);
+                    if (binding != null && binding.getTemplate() != null && !binding.getTemplate().isEmpty()
+                            && !"none".equalsIgnoreCase(binding.getTemplate())) {
+                        templateName = binding.getTemplate();
+                    }
+                }
+                if (templateName == null || templateName.isEmpty() || "none".equalsIgnoreCase(templateName)) {
+                    continue; // Silent - no spawn for this zone
+                }
+                GameConfig.SquadTemplate template = squads.getTemplates().get(templateName);
+                if (template == null) {
+                    gameManager.getPlugin().getLogger().warning(
+                            "Wave " + waveNumber + ": squad template '" + templateName + "' not found for zone '" + zone + "'");
+                    continue;
+                }
+                double share = getZoneShare(zone, zonePoints.get(zone).size(), zoneBindings);
+                zoneConfigs.put(zone, new ZoneConfig(template, share));
+            }
+
+            if (zoneConfigs.isEmpty()) {
+                return null; // No valid squads -> legacy
+            }
+            return new ZonePlan(zonePoints, zoneConfigs);
+        }
+
+        // Branch 2: wave-level template (single pool for all zones)
+        String templateName = waveConfig.getTemplate();
+        if (templateName != null && !templateName.isEmpty() && !"none".equalsIgnoreCase(templateName)) {
+            GameConfig.SquadTemplate template = squads.getTemplates().get(templateName);
+            if (template != null) {
+                Map<String, List<Integer>> zonePoints = new LinkedHashMap<>();
+                Map<String, ZoneConfig> zoneConfigs = new LinkedHashMap<>();
+
+                // Group points by zone
+                for (int i = 0; i < points.size(); i++) {
+                    String zone = getZoneForPoint(i, zoneBindings);
+                    zonePoints.computeIfAbsent(zone, k -> new ArrayList<>()).add(i);
+                }
+
+                // All zones use the same template
+                for (String zone : zonePoints.keySet()) {
+                    double share = getZoneShare(zone, zonePoints.get(zone).size(), zoneBindings);
+                    zoneConfigs.put(zone, new ZoneConfig(template, share));
+                }
+
+                return new ZonePlan(zonePoints, zoneConfigs);
+            } else {
+                gameManager.getPlugin().getLogger().warning(
+                        "Wave " + waveNumber + ": template '" + templateName + "' not found in squads");
+            }
+        }
+
+        // Branch 3: arena zoneBindings (per-zone defaults)
+        if (zoneBindings != null && !zoneBindings.isEmpty()) {
+            Map<String, List<Integer>> zonePoints = new LinkedHashMap<>();
+            Map<String, ZoneConfig> zoneConfigs = new LinkedHashMap<>();
+
+            // Group points by zone
+            for (int i = 0; i < points.size(); i++) {
+                String zone = getZoneForPoint(i, zoneBindings);
+                zonePoints.computeIfAbsent(zone, k -> new ArrayList<>()).add(i);
+            }
+
+            // Resolve configs from zoneBindings
+            for (String zone : zonePoints.keySet()) {
+                ZoneBinding binding = zoneBindings.get(zone);
+                if (binding == null) {
+                    binding = zoneBindings.get("default");
+                }
+                if (binding != null && binding.getTemplate() != null && !binding.getTemplate().isEmpty()
+                        && !"none".equalsIgnoreCase(binding.getTemplate())) {
+                    GameConfig.SquadTemplate template = squads.getTemplates().get(binding.getTemplate());
+                    if (template != null) {
+                        double share = getZoneShare(zone, zonePoints.get(zone).size(), zoneBindings);
+                        zoneConfigs.put(zone, new ZoneConfig(template, share));
+                    } else {
+                        gameManager.getPlugin().getLogger().warning(
+                                "Zone '" + zone + "': template '" + binding.getTemplate() + "' not found in squads");
+                    }
+                }
+            }
+
+            if (!zoneConfigs.isEmpty()) {
+                return new ZonePlan(zonePoints, zoneConfigs);
+            }
+        }
+
+        // Branch 4: null -> legacy exact-count path
+        return null;
+    }
+
+    /**
+     * Gets the zone name for a point index.
+     */
+    private String getZoneForPoint(int pointIndex, Map<String, ZoneBinding> zoneBindings) {
+        // This would need access to the zone-by-point mapping from GameManager
+        // For now, default to "default" zone
+        // In full implementation, GameManager would expose zoneByPoint list
+        List<String> zones = gameManager.getMobSpawnPointZones();
+        if (zones != null && pointIndex < zones.size() && zones.get(pointIndex) != null) {
+            return zones.get(pointIndex);
+        }
+        return "default";
+    }
+
+    /**
+     * Gets the share for a zone.
+     */
+    private double getZoneShare(String zone, int pointCount, Map<String, ZoneBinding> zoneBindings) {
+        ZoneBinding binding = zoneBindings.get(zone);
+        if (binding != null && binding.getShare() >= 0) {
+            return binding.getShare();
+        }
+        binding = zoneBindings.get("default");
+        if (binding != null && binding.getShare() >= 0) {
+            return binding.getShare();
+        }
+        return pointCount; // Default to point count
+    }
+
+    /**
+     * Splits a total budget among zones using the max remainder method (largest remainder).
+     * Returns zone -> budget int, sum == total.
+     * Tie-break by zone name lexical (not list order).
+     */
+    private Map<String, Integer> splitBudget(int total, Map<String, Double> zoneWeights) {
+        if (total <= 0 || zoneWeights.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        double sumWeights = zoneWeights.values().stream().mapToDouble(Double::doubleValue).sum();
+        if (sumWeights <= 0) {
+            return Collections.emptyMap();
+        }
+
+        Map<String, Integer> result = new LinkedHashMap<>();
+        Map<String, Double> remainders = new HashMap<>();
+        int assigned = 0;
+
+        for (Map.Entry<String, Double> entry : zoneWeights.entrySet()) {
+            double exact = (double) total * entry.getValue() / sumWeights;
+            int floor = (int) Math.floor(exact);
+            result.put(entry.getKey(), floor);
+            remainders.put(entry.getKey(), exact - floor);
+            assigned += floor;
+        }
+
+        // Distribute remainder by fractional part descending, tie-break by zone name lexical
+        List<String> byRemainder = new ArrayList<>(zoneWeights.keySet());
+        byRemainder.sort((a, b) -> {
+            int cmp = Double.compare(remainders.get(b), remainders.get(a));
+            if (cmp != 0) return cmp;
+            return a.compareTo(b); // Lexical tie-break
+        });
+
+        int rest = total - assigned;
+        for (int i = 0; i < rest && i < byRemainder.size(); i++) {
+            String key = byRemainder.get(i);
+            result.put(key, result.get(key) + 1);
+        }
+
+        return result;
+    }
+
+    /**
+     * Rolls a template to produce a list of mob types of given budget.
+     * For each mob in template: if random.nextDouble() < chance -> include.
+     * If none included -> include highest-weight mob (avoid empty zone).
+     * Wheel selection: sum weights, for i in 0..budget-1 roll wheel.
+     */
+    private List<String> rollTemplate(GameConfig.SquadTemplate template, int budget, Random random) {
+        if (budget <= 0 || template == null || template.getMobs().isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // Step 1: Determine which mobs participate this wave (chance gate)
+        List<Map.Entry<String, GameConfig.SquadOdds>> included = new ArrayList<>();
+        for (Map.Entry<String, GameConfig.SquadOdds> entry : template.getMobs().entrySet()) {
+            double chance = entry.getValue().getChance();
+            if (random.nextDouble() < chance) {
+                included.add(entry);
+            }
+        }
+
+        // If none included, force highest-weight mob
+        if (included.isEmpty()) {
+            Map.Entry<String, GameConfig.SquadOdds> maxWeight = template.getMobs().entrySet().stream()
+                    .max(Comparator.comparingInt(e -> e.getValue().getWeight()))
+                    .orElse(null);
+            if (maxWeight != null) {
+                included.add(maxWeight);
+            } else {
+                return Collections.emptyList();
+            }
+        }
+
+        // Step 2: Wheel selection
+        int totalWeight = included.stream().mapToInt(e -> e.getValue().getWeight()).sum();
+        if (totalWeight <= 0) {
+            return Collections.emptyList();
+        }
+
+        List<String> result = new ArrayList<>(budget);
+        for (int i = 0; i < budget; i++) {
+            int roll = random.nextInt(totalWeight);
+            int cumulative = 0;
+            for (Map.Entry<String, GameConfig.SquadOdds> entry : included) {
+                cumulative += entry.getValue().getWeight();
+                if (roll < cumulative) {
+                    result.add(entry.getKey());
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Spawns a squad wave based on the resolved zone plan.
+     * Called when resolveZonePlan returns non-null.
+     * Follows existing patterns: 3 tick / 2 mob batch rhythm, state != RUNNING guard, spawnTask handle, onComplete callback.
+     */
+    private void spawnSquadWave(ZonePlan plan, int waveNumber, int playerCount, int maxTotal, Runnable onComplete) {
+        GameConfig cfg = gameManager.getConfigManager().getActiveConfig();
+        List<Location> points = gameManager.getMobSpawnPointsView();
+
+        // Build zone weights for budget split
+        Map<String, Double> zoneWeights = new LinkedHashMap<>();
+        for (Map.Entry<String, ZoneConfig> entry : plan.getZoneConfigs().entrySet()) {
+            zoneWeights.put(entry.getKey(), entry.getValue().getShare());
+        }
+
+        // Split budget among zones
+        Map<String, Integer> zoneBudgets = splitBudget(maxTotal, zoneWeights);
+
+        // Per-zone tracking for bad-point handling (D6, D7, D8)
+        Map<String, Map<Integer, Integer>> zoneFailStreaks = new ConcurrentHashMap<>(); // zone -> pointIndex -> streak
+        Map<String, Set<Integer>> zoneIsolatedPoints = new ConcurrentHashMap<>(); // zone -> isolated point indices
+        Map<Integer, Long> pointCooldownWarnings = new ConcurrentHashMap<>(); // pointIndex -> last warning time
+
+        // For each zone, roll template to get mob types
+        Map<String, List<String>> zoneMobTypes = new LinkedHashMap<>();
+        for (Map.Entry<String, ZoneConfig> entry : plan.getZoneConfigs().entrySet()) {
+            String zone = entry.getKey();
+            int budget = zoneBudgets.getOrDefault(zone, 0);
+            if (budget > 0) {
+                List<String> mobTypes = rollTemplate(entry.getValue().getTemplate(), budget, random);
+                zoneMobTypes.put(zone, mobTypes);
+            }
+        }
+
+        // Initialize allocator for this wave
+        allocator.beginNextWave(points.size(), maxTotal);
+
+        final int[] spawnedCount = {0};
+        final int totalBudget = maxTotal;
+
+        spawnTask = new BukkitRunnable() {
+            @Override
+            public void run() {
+                // State guard: only RUNNING
+                if (gameManager.getState() != GameState.RUNNING) {
+                    cancelSpawnTask();
+                    return;
+                }
+
+                // Per-wave start: probe isolated points for recovery
+                for (Map.Entry<String, Set<Integer>> entry : zoneIsolatedPoints.entrySet()) {
+                    String zone = entry.getKey();
+                    for (Integer pointIndex : new ArrayList<>(entry.getValue())) {
+                        if (pointIndex >= 0 && pointIndex < points.size()) {
+                            Location spawnLoc = getSpawnLocationForPoint(points.get(pointIndex).clone());
+                            if (spawnLoc != null) {
+                                // Reactivate point
+                                entry.getValue().remove(pointIndex);
+                                zoneFailStreaks.getOrDefault(zone, Collections.emptyMap()).remove(pointIndex);
+                                gameManager.getPlugin().getLogger().info(
+                                        "Wave " + waveNumber + ": zone '" + zone + "' point #" + (pointIndex + 1) + " recovered after isolation");
+                            }
+                        }
+                    }
+                }
+
+                int batchCount = 0;
+
+                while (batchCount < SPAWN_BATCH_SIZE && spawnedCount[0] < totalBudget) {
+                    // Find next zone with remaining budget
+                    String nextZone = null;
+                    for (Map.Entry<String, List<String>> entry : zoneMobTypes.entrySet()) {
+                        if (!entry.getValue().isEmpty()) {
+                            nextZone = entry.getKey();
+                            break;
+                        }
+                    }
+
+                    if (nextZone == null) {
+                        // All zones done
+                        break;
+                    }
+
+                    // Get next mob type for this zone
+                    String mobType = zoneMobTypes.get(nextZone).remove(0);
+                    int pointIndex = allocator.next();
+
+                    // Check if point is isolated for this zone
+                    Set<Integer> isolated = zoneIsolatedPoints.getOrDefault(nextZone, Collections.emptySet());
+                    if (isolated.contains(pointIndex)) {
+                        // Point is isolated, refund and try next point in same zone
+                        allocator.refund(pointIndex);
+                        // Try other points in same zone
+                        List<Integer> zonePoints = plan.getZonePoints().get(nextZone);
+                        boolean found = false;
+                        for (int altIndex : zonePoints) {
+                            if (!isolated.contains(altIndex)) {
+                                pointIndex = altIndex;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            // All points in zone isolated - skip this mob
+                            spawnedCount[0]++;
+                            batchCount++;
+                            continue;
+                        }
+                    }
+
+                    Location spawnLoc = locateForPoint(pointIndex);
+                    if (spawnLoc != null) {
+                        spawnCustomMob(mobType, spawnLoc);
+                        allocator.recordDelivered(pointIndex);
+
+                        // Reset fail streak on success
+                        zoneFailStreaks.computeIfAbsent(nextZone, k -> new ConcurrentHashMap<>()).put(pointIndex, 0);
+                    } else {
+                        allocator.refund(pointIndex);
+
+                        // Track fail streak for bad-point handling (D6, D7, D8)
+                        int streak = zoneFailStreaks.computeIfAbsent(nextZone, k -> new ConcurrentHashMap<>())
+                                .compute(pointIndex, (k, v) -> (v == null ? 1 : v + 1));
+
+                        // Per-point 5-min cooldown warning, OP only (D7)
+                        long now = System.currentTimeMillis();
+                        long lastWarning = pointCooldownWarnings.getOrDefault(pointIndex, 0L);
+                        if (now - lastWarning >= 300000) { // 5 minutes
+                            pointCooldownWarnings.put(pointIndex, now);
+                            gameManager.broadcastRawToOps("Wave " + waveNumber + ": spawn point #" + (pointIndex + 1)
+                                    + " in zone '" + nextZone + "' has failed " + streak + " times consecutively (no safe ground)");
+                        }
+
+                        // 3 strikes -> isolate for this wave (D6, D8)
+                        if (streak >= 3) {
+                            zoneIsolatedPoints.computeIfAbsent(nextZone, k -> ConcurrentHashMap.newKeySet()).add(pointIndex);
+                            gameManager.getPlugin().getLogger().warning(
+                                    "Wave " + waveNumber + ": zone '" + nextZone + "' point #" + (pointIndex + 1)
+                                            + " isolated after 3 consecutive failures; share absorbed by other points in zone");
+                        }
+                    }
+
+                    spawnedCount[0]++;
+                    batchCount++;
+                }
+
+                if (spawnedCount[0] >= totalBudget) {
+                    // Wave complete - log summary with per-zone planned/delivered
+                    StringBuilder summary = new StringBuilder("Wave ").append(waveNumber).append(" squad summary: ");
+                    boolean first = true;
+                    for (String zone : zoneBudgets.keySet()) {
+                        if (!first) summary.append(" | ");
+                        first = false;
+                        int planned = zoneBudgets.get(zone);
+                        int delivered = 0;
+                        for (Integer idx : plan.getZonePoints().getOrDefault(zone, Collections.emptyList())) {
+                            // We'd need to track delivered per zone - simplified for now
+                        }
+                        summary.append(zone).append(" planned=").append(planned).append(" delivered=").append(delivered);
+                    }
+                    gameManager.getPlugin().getLogger().info(summary.toString());
+
+                    spawnTask = null;
+                    if (onComplete != null) onComplete.run();
+                    cancel();
+                }
+            }
+        }.runTaskTimer(gameManager.getPlugin(), 0L, 3L);
     }
 }

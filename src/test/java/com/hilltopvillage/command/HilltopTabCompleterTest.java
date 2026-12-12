@@ -211,10 +211,11 @@ class HilltopTabCompleterTest extends MockBukkitTestBase {
     // ---------------------------------------------------------------- 子命令各自的候选表
 
     @Test
-    @DisplayName("/hilltop wave 第 2 参数补全 clear / skip")
-    void waveCompletesClearAndSkip() {
-        assertEquals(List.of("clear", "skip"), complete(admin, hilltopCommand, "wave", ""));
+    @DisplayName("/hilltop wave 第 2 参数补全 clear / skip / explain")
+    void waveCompletesClearAndSkipAndExplain() {
+        assertEquals(List.of("clear", "explain", "skip"), complete(admin, hilltopCommand, "wave", ""));
         assertEquals(List.of("skip"), complete(admin, hilltopCommand, "wave", "s"));
+        assertEquals(List.of("explain"), complete(admin, hilltopCommand, "wave", "e"));
     }
 
     @Test

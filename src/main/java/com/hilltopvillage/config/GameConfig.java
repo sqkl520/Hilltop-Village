@@ -13,6 +13,20 @@ import org.bukkit.potion.PotionEffectType;
 
 public class GameConfig {
 
+    /**
+     * 生成点分配策略：EVEN = 均匀分布，RANDOM = 随机分布。
+     */
+    public enum SpawnDistribution {
+        EVEN, RANDOM
+    }
+
+    /**
+     * 波次总数计算模式：CEILING = 向上取整（保底），TARGET = 目标数（允许方差）。
+     */
+    public enum TotalMode {
+        CEILING, TARGET
+    }
+
     private String worldName = "world";
     /**
      * 村庄核心坐标（遗留字段，当前无玩法消费者）。
@@ -216,6 +230,11 @@ public class GameConfig {
     private double fireballProximityFuse = 1.5;  // 近炸检测半径（格），0=禁用
     // 物品显示名（留空则回退 messages.yml 的 item.fireball-name）
     private String fireballItemName = "";
+
+    /** 生成点分配策略：EVEN = 均匀分布，RANDOM = 随机分布 */
+    private SpawnDistribution mobPointDistribution = SpawnDistribution.EVEN;
+    /** 小队模板库：管理多个命名的小队模板，用于波次概率合成 */
+    private SquadBook squads = new SquadBook();
 
     public GameConfig() {
         nodeBuffEffects.put(PotionEffectType.RESISTANCE, 0);
@@ -485,6 +504,19 @@ public class GameConfig {
         private int totalMobs;
         private Map<String, MobComposition> compositions;
 
+        /** 模板名称："none" 表示不使用模板，否则引用 SquadBook 中的模板名 */
+        private String template = "none";
+        /** 总数计算模式：CEILING = 向上取整保底，TARGET = 目标数允许方差 */
+        private TotalMode totalMode = TotalMode.CEILING;
+        /** 总数方差 [0,1]：仅在 totalMode = TARGET 时生效，实际总数在 [totalMobs * (1-variance), totalMobs * (1+variance)] 区间随机 */
+        private double totalVariance = 0.0;
+        /** 单怪类型最小占比 [0,1]：防止某类型被完全挤掉 */
+        private double minShare = 0.0;
+        /** 单怪类型最大占比 [0,1]：防止某类型独占 */
+        private double maxShare = 1.0;
+        /** 每区覆盖模板：zone -> template name（Phase 2：小队波次覆盖） */
+        private Map<String, String> squads = new LinkedHashMap<>();
+
         public WaveConfig(int totalMobs, Map<String, MobComposition> compositions) {
             this.totalMobs = totalMobs;
             this.compositions = compositions;
@@ -505,6 +537,20 @@ public class GameConfig {
             return compositions.values().stream().mapToInt(MobComposition::getCount).sum();
         }
 
+        public String getTemplate() { return template; }
+        public void setTemplate(String v) { this.template = v; }
+        public TotalMode getTotalMode() { return totalMode; }
+        public void setTotalMode(TotalMode v) { this.totalMode = v; }
+        public double getTotalVariance() { return totalVariance; }
+        public void setTotalVariance(double v) { this.totalVariance = Math.max(0.0, Math.min(1.0, v)); }
+        public double getMinShare() { return minShare; }
+        public void setMinShare(double v) { this.minShare = Math.max(0.0, Math.min(1.0, v)); }
+        public double getMaxShare() { return maxShare; }
+        public void setMaxShare(double v) { this.maxShare = Math.max(0.0, Math.min(1.0, v)); }
+        /** 每区覆盖模板（Phase 2：小队波次覆盖） */
+        public Map<String, String> getSquads() { return squads; }
+        public void setSquads(Map<String, String> v) { this.squads = v != null ? v : new LinkedHashMap<>(); }
+
         /**
          * 返回当前波次配置的完整深拷贝。
          * compositions map 内每个 MobComposition 均新建独立实例。
@@ -514,7 +560,14 @@ public class GameConfig {
             for (Map.Entry<String, MobComposition> entry : this.compositions.entrySet()) {
                 compositionsCopy.put(entry.getKey(), entry.getValue().copy());
             }
-            return new WaveConfig(this.totalMobs, compositionsCopy);
+            WaveConfig copy = new WaveConfig(this.totalMobs, compositionsCopy);
+            copy.template = this.template;
+            copy.totalMode = this.totalMode;
+            copy.totalVariance = this.totalVariance;
+            copy.minShare = this.minShare;
+            copy.maxShare = this.maxShare;
+            copy.squads = new LinkedHashMap<>(this.squads);
+            return copy;
         }
 
         /** 值语义比较（P2-31 快照比较用）；composition 依赖 {@link MobComposition#equals}。 */
@@ -523,12 +576,18 @@ public class GameConfig {
             if (this == o) return true;
             if (!(o instanceof WaveConfig other)) return false;
             return totalMobs == other.totalMobs
-                    && Objects.equals(compositions, other.compositions);
+                    && Objects.equals(compositions, other.compositions)
+                    && Objects.equals(template, other.template)
+                    && totalMode == other.totalMode
+                    && Double.compare(totalVariance, other.totalVariance) == 0
+                    && Double.compare(minShare, other.minShare) == 0
+                    && Double.compare(maxShare, other.maxShare) == 0
+                    && Objects.equals(squads, other.squads);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(totalMobs, compositions);
+            return Objects.hash(totalMobs, compositions, template, totalMode, totalVariance, minShare, maxShare, squads);
         }
     }
 
@@ -537,6 +596,10 @@ public class GameConfig {
         private int count;
         /** 权重：仅当本波所有 count 全 0 时的兼容回退路径使用；正常路径忽略 */
         private int weight;
+        /** 单怪类型最小占比 [0,1]：防止某类型被完全挤掉 */
+        private double minShare = 0.0;
+        /** 单怪类型最大占比 [0,1]：防止某类型独占 */
+        private double maxShare = 1.0;
 
         public MobComposition(int count, int weight) {
             this.count = count;
@@ -547,22 +610,147 @@ public class GameConfig {
         public void setCount(int v) { this.count = v; }
         public int getWeight() { return weight; }
         public void setWeight(int v) { this.weight = v; }
+        public double getMinShare() { return minShare; }
+        public void setMinShare(double v) { this.minShare = Math.max(0.0, Math.min(1.0, v)); }
+        public double getMaxShare() { return maxShare; }
+        public void setMaxShare(double v) { this.maxShare = Math.max(0.0, Math.min(1.0, v)); }
 
         /** 返回当前实例的深拷贝。 */
         public MobComposition copy() {
-            return new MobComposition(this.count, this.weight);
+            MobComposition copy = new MobComposition(this.count, this.weight);
+            copy.minShare = this.minShare;
+            copy.maxShare = this.maxShare;
+            return copy;
         }
 
         @Override
         public boolean equals(Object o) {
             if (this == o) return true;
             if (!(o instanceof MobComposition other)) return false;
-            return count == other.count && weight == other.weight;
+            return count == other.count
+                    && weight == other.weight
+                    && Double.compare(minShare, other.minShare) == 0
+                    && Double.compare(maxShare, other.maxShare) == 0;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(count, weight);
+            return Objects.hash(count, weight, minShare, maxShare);
+        }
+    }
+
+    /**
+     * 小队概率配置：单个怪物类型的生成几率与权重。
+     */
+    public static class SquadOdds {
+        /** 生成几率 [0,1]，默认 1.0 = 必生成 */
+        private double chance = 1.0;
+        /** 权重，用于按比例分配名额，默认 1，最小 1 */
+        private int weight = 1;
+
+        public SquadOdds() {}
+
+        public SquadOdds(double chance, int weight) {
+            this.chance = chance;
+            this.weight = Math.max(1, weight);
+        }
+
+        public double getChance() { return chance; }
+        public void setChance(double v) { this.chance = Math.max(0.0, Math.min(1.0, v)); }
+        public int getWeight() { return weight; }
+        public void setWeight(int v) { this.weight = Math.max(1, v); }
+
+        /** 返回当前实例的深拷贝。 */
+        public SquadOdds copy() {
+            return new SquadOdds(this.chance, this.weight);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof SquadOdds other)) return false;
+            return Double.compare(chance, other.chance) == 0 && weight == other.weight;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(chance, weight);
+        }
+    }
+
+    /**
+     * 小队模板：一组怪物类型及其各自的概率配置。
+     * 使用 LinkedHashMap 保持插入顺序（便于配置文件读写与 UI 展示）。
+     */
+    public static class SquadTemplate {
+        private Map<String, SquadOdds> mobs = new LinkedHashMap<>();
+
+        public SquadTemplate() {}
+
+        public SquadTemplate(Map<String, SquadOdds> mobs) {
+            this.mobs = new LinkedHashMap<>(mobs);
+        }
+
+        public Map<String, SquadOdds> getMobs() { return mobs; }
+        public void setMobs(Map<String, SquadOdds> v) { this.mobs = new LinkedHashMap<>(v); }
+
+        /** 返回当前实例的深拷贝。 */
+        public SquadTemplate copy() {
+            SquadTemplate copy = new SquadTemplate();
+            for (Map.Entry<String, SquadOdds> entry : this.mobs.entrySet()) {
+                copy.mobs.put(entry.getKey(), entry.getValue().copy());
+            }
+            return copy;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof SquadTemplate other)) return false;
+            return Objects.equals(mobs, other.mobs);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(mobs);
+        }
+    }
+
+    /**
+     * 小队模板库：管理多个命名的小队模板。
+     * 使用 LinkedHashMap 保持插入顺序。
+     */
+    public static class SquadBook {
+        private Map<String, SquadTemplate> templates = new LinkedHashMap<>();
+
+        public SquadBook() {}
+
+        public SquadBook(Map<String, SquadTemplate> templates) {
+            this.templates = new LinkedHashMap<>(templates);
+        }
+
+        public Map<String, SquadTemplate> getTemplates() { return templates; }
+        public void setTemplates(Map<String, SquadTemplate> v) { this.templates = new LinkedHashMap<>(v); }
+
+        /** 返回当前实例的深拷贝。 */
+        public SquadBook copy() {
+            SquadBook copy = new SquadBook();
+            for (Map.Entry<String, SquadTemplate> entry : this.templates.entrySet()) {
+                copy.templates.put(entry.getKey(), entry.getValue().copy());
+            }
+            return copy;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof SquadBook other)) return false;
+            return Objects.equals(templates, other.templates);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(templates);
         }
     }
 
@@ -676,6 +864,9 @@ public class GameConfig {
         for (StarterKitItem item : this.starterKitItems) {
             snap.starterKitItems.add(item.copy());
         }
+        // Phase 2: 生成点分配策略与小队模板库
+        snap.mobPointDistribution = this.mobPointDistribution;
+        snap.squads = this.squads.copy();
         return snap;
     }
 
@@ -797,6 +988,14 @@ public class GameConfig {
     public int getSpawnYOffset() { return spawnYOffset; }
     public void setSpawnYOffset(int v) { this.spawnYOffset = v; }
 
+    /** 生成点分配策略：EVEN = 均匀分布，RANDOM = 随机分布 */
+    public SpawnDistribution getMobPointDistribution() { return mobPointDistribution; }
+    public void setMobPointDistribution(SpawnDistribution v) { this.mobPointDistribution = v; }
+
+    /** 小队模板库：管理多个命名的小队模板，用于波次概率合成 */
+    public SquadBook getSquads() { return squads; }
+    public void setSquads(SquadBook v) { this.squads = v; }
+
     public Material getFireballMaterial() { return fireballMaterial; }
     public void setFireballMaterial(Material v) { this.fireballMaterial = v; }
     public double getFireballSpeed() { return fireballSpeed; }
@@ -917,6 +1116,8 @@ public class GameConfig {
                 && currencyDropMax == other.currencyDropMax
                 && starterKitEnabled == other.starterKitEnabled
                 && Objects.equals(starterKitItems, other.starterKitItems)
+                && mobPointDistribution == other.mobPointDistribution
+                && Objects.equals(squads, other.squads)
                 && fireballMaterial == other.fireballMaterial
                 && Double.compare(fireballSpeed, other.fireballSpeed) == 0
                 && Double.compare(fireballDamage, other.fireballDamage) == 0
@@ -946,7 +1147,8 @@ public class GameConfig {
                 nodeBuffStackCap, nodeBuffDurationTicks, monsters, waves, defaultWave,
                 spawnRadiusMin, spawnRadiusMax, spawnRadiusSpread, globalMobCap, mobCapPerPlayer,
                 spawnYOffset, airdropMaxPerDropper, currencyDropChance, currencyDropMin, currencyDropMax,
-                starterKitEnabled, starterKitItems, fireballMaterial, fireballSpeed, fireballDamage,
+                starterKitEnabled, starterKitItems, mobPointDistribution, squads,
+                fireballMaterial, fireballSpeed, fireballDamage,
                 fireballExplosionRadius, fireballCooldownTicks, fireballMaxTravelTicks,
                 fireballKnockback, fireballProximityFuse, fireballItemName);
     }
